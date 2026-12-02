@@ -1,17 +1,51 @@
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
-from typing import List, Optional
+
+IntentType = Literal["place_order", "product_query", "order_status", "faq", "greeting"]
 
 
 class OrderItem(BaseModel):
     item: str = Field(..., description="The name of the item being ordered")
-    qty: float = Field(..., description="The quantity of the item")
-    unit: Optional[str] = Field(default="piece", description="The unit of measurement (e.g., kg, litre, piece, packet)")
+    qty: float = Field(..., gt=0, description="The quantity of the item (must be > 0)")
+    unit: Optional[str] = Field(
+        default="piece",
+        description="The unit of measurement (e.g., kg, litre, piece, packet, gm)",
+    )
 
 
-class ChatResponse(BaseModel):
+class IntentRequest(BaseModel):
+    text: str = Field(default="", description="Incoming customer message text")
+    phone: str = Field(default="unknown", description="Customer phone number")
+
+
+class AgentOutput(BaseModel):
+    """Structured output contract produced by the LangChain agent."""
+
     reply: str = Field(..., description="Natural language response from the bot")
-    intent: str = Field(default="greeting", description="place_order, product_query, order_status, faq, or greeting")
-    items: Optional[List[OrderItem]] = Field(default_factory=list, description="Items for place_order intent")
-    query: Optional[str] = Field(None, description="Product name or question topic")
+    intent: IntentType = Field(
+        default="greeting",
+        description="One of: place_order, product_query, order_status, faq, greeting",
+    )
+    items: List[OrderItem] = Field(
+        default_factory=list,
+        description="Items extracted for place_order intent; empty list otherwise",
+    )
+    query: str = Field(
+        default="",
+        description="Product name or question topic if relevant, else empty string",
+    )
+
+
+class ChatResponse(AgentOutput):
+    """Full API response returned to Node.js, including translation and guardrail metadata."""
+
     original_text: Optional[str] = Field(None, description="Original user input before translation")
     normalized_text: Optional[str] = Field(None, description="English text after Sarvam translation")
+    guardrail_passed: bool = Field(
+        default=True,
+        description="Whether all input/grounding guardrails passed without intervention",
+    )
+    guardrail_flags: List[str] = Field(
+        default_factory=list,
+        description="Diagnostic flags raised by guardrails (e.g., ungrounded_price, unknown_item)",
+    )

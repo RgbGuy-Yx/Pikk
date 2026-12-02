@@ -5,3 +5,8 @@ groq
 sarvamai
 requests
 python-multipart
+pydantic
+langchain
+langchain-core
+langchain-groq
+langgraph
