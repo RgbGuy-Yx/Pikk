@@ -25,6 +25,10 @@ app.use(express.urlencoded({ extended: true }));
 
 app.locals.db = getPool();
 
+app.get('/ping', (req, res) => {
+  res.json({ ok: true });
+});
+
 app.get('/health', async (req, res) => {
   const pool = getPool();
   if (!pool) {
