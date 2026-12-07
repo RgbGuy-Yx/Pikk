@@ -6,7 +6,7 @@ AI-powered WhatsApp storefront for kirana (grocery) stores in India. Customers o
 | Layer | Tech |
 |---|---|
 | Backend | Node.js, Express.js |
-| AI Service | Python, FastAPI, LangChain (Runnables, `create_agent`, Guardrails), Mistral AI (`mistral-medium-3.5`), Sarvam AI |
+| AI Service | Python, FastAPI, LangChain (Runnables, `create_agent`, Guardrails), Mistral AI (`mistral-medium-3.5` + `mistral-small-2603` fallback), Sarvam AI |
 | Frontend | React, Vite, Recharts |
 | Database | Neon (PostgreSQL) |
 | WhatsApp | Meta WhatsApp Cloud API |
@@ -33,7 +33,7 @@ Customer (WhatsApp)
 1. Customer sends a WhatsApp message (e.g. "2kg atta and 1 litre oil")
 2. Node service receives the webhook, deduplicates, and routes the message
 3. If audio, Python transcribes Hindi/Hinglish via Sarvam AI
-4. Python uses Mistral AI (`mistral-medium-3.5`) to parse the message into structured items
+4. Python uses Mistral AI (`mistral-medium-3.5`, automatically falling back to `mistral-small-2603` if quota/limit is reached) to parse the message into structured items
 5. Node checks inventory, creates the order, deducts stock
 6. Customer receives order confirmation on WhatsApp
 7. Owner sees everything on the dashboard -- orders, inventory, revenue, low-stock alerts

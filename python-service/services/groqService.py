@@ -30,6 +30,44 @@ logger = logging.getLogger("groqService")
 logger.setLevel(logging.INFO)
 
 MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "mistral-medium-3.5")
+MISTRAL_FALLBACK_MODEL = os.getenv("MISTRAL_FALLBACK_MODEL", "mistral-small-2603")
+
+_QUOTA_ERROR_MARKERS = (
+    "rate limit",
+    "rate_limit",
+    "ratelimit",
+    "too many requests",
+    "quota",
+    "insufficient_quota",
+    "billing_no_api_budget",
+    "credit",
+    "usage limit",
+    "token limit",
+    "monthly limit",
+    "daily limit",
+    "limit exceeded",
+    "limit reached",
+    "exceeded",
+    "capacity",
+    "overloaded",
+    "resource_exhausted",
+    "429",
+    "402",
+    "503",
+    "529",
+)
+
+
+def _is_quota_or_limit_error(exc: Exception) -> bool:
+    """Return True when the upstream LLM failed due to quota, billing, rate, or capacity limits."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None:
+        resp = getattr(exc, "response", None)
+        status_code = getattr(resp, "status_code", None)
+    if status_code in (402, 429, 503, 529):
+        return True
+    err_text = str(exc).lower()
+    return any(marker in err_text for marker in _QUOTA_ERROR_MARKERS)
 
 SYSTEM_PROMPT = """You are *pikk*, a warm, helpful, and polite neighbourhood kirana store assistant on WhatsApp! You help local shoppers buy fresh groceries and daily household essentials easily.
 
@@ -124,12 +162,16 @@ STRUCTURER_PROMPT = ChatPromptTemplate.from_messages([
 ])
 
 
-def _create_llm(api_key: Optional[str] = None, temperature: float = 0.2) -> Optional[ChatMistralAI]:
+def _create_llm(
+    api_key: Optional[str] = None,
+    temperature: float = 0.2,
+    model_name: Optional[str] = None,
+) -> Optional[ChatMistralAI]:
     resolved_key = api_key or os.getenv("MISTRAL_API_KEY")
     if not resolved_key:
         return None
     return ChatMistralAI(
-        model=MISTRAL_MODEL,
+        model=model_name or MISTRAL_MODEL,
         mistral_api_key=resolved_key,
         temperature=temperature,
         timeout=15.0,
@@ -137,9 +179,9 @@ def _create_llm(api_key: Optional[str] = None, temperature: float = 0.2) -> Opti
     )
 
 
-def build_kirana_agent(llm: Optional[ChatMistralAI] = None):
+def build_kirana_agent(llm: Optional[ChatMistralAI] = None, model_name: Optional[str] = None):
     """Build the LangChain agent with external tools and safety middleware."""
-    model = llm or _create_llm(temperature=0.2)
+    model = llm or _create_llm(temperature=0.2, model_name=model_name)
     if model is None:
         return None
 
@@ -157,30 +199,36 @@ def build_kirana_agent(llm: Optional[ChatMistralAI] = None):
     )
 
 
-def build_structurer_runnable(llm: Optional[ChatMistralAI] = None):
+def build_structurer_runnable(llm: Optional[ChatMistralAI] = None, model_name: Optional[str] = None):
     """Build a LangChain Runnable that converts the agent reply into AgentOutput JSON."""
-    model = llm or _create_llm(temperature=0.0)
+    model = llm or _create_llm(temperature=0.0, model_name=model_name)
     if model is None:
         return None
     return STRUCTURER_PROMPT | model.with_structured_output(AgentOutput, method="json_mode")
 
 
-_cached_agent = None
-_cached_structurer = None
+_cached_agents: Dict[str, Any] = {}
+_cached_structurers: Dict[str, Any] = {}
 
 
-def _get_agent():
-    global _cached_agent
-    if _cached_agent is None:
-        _cached_agent = build_kirana_agent()
-    return _cached_agent
+def _get_agent(model_name: Optional[str] = None):
+    resolved_model = model_name or MISTRAL_MODEL
+    if resolved_model not in _cached_agents:
+        agent = build_kirana_agent(model_name=resolved_model)
+        if agent is None:
+            return None
+        _cached_agents[resolved_model] = agent
+    return _cached_agents[resolved_model]
 
 
-def _get_structurer():
-    global _cached_structurer
-    if _cached_structurer is None:
-        _cached_structurer = build_structurer_runnable()
-    return _cached_structurer
+def _get_structurer(model_name: Optional[str] = None):
+    resolved_model = model_name or MISTRAL_MODEL
+    if resolved_model not in _cached_structurers:
+        structurer = build_structurer_runnable(model_name=resolved_model)
+        if structurer is None:
+            return None
+        _cached_structurers[resolved_model] = structurer
+    return _cached_structurers[resolved_model]
 
 
 def _normalize_memory(memory: Optional[MemoryContext | Dict[str, Any]]) -> MemoryContext:
@@ -319,10 +367,32 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
     try:
         logger.info(
-            f"[pipeline:agent] Invoking pikk_kirana_agent for phone={phone} "
+            f"[pipeline:agent] Invoking pikk_kirana_agent ({MISTRAL_MODEL}) for phone={phone} "
             f"(history={len(agent_messages) - 1} msgs)"
         )
-        result = agent.invoke({"messages": agent_messages})
+        try:
+            result = agent.invoke({"messages": agent_messages})
+            ctx["active_model"] = MISTRAL_MODEL
+        except GuardrailViolationError:
+            raise
+        except Exception as primary_exc:
+            can_fallback = (
+                ctx.get("agent_override") is None
+                and bool(MISTRAL_FALLBACK_MODEL)
+                and MISTRAL_FALLBACK_MODEL != MISTRAL_MODEL
+                and _is_quota_or_limit_error(primary_exc)
+            )
+            if not can_fallback:
+                raise
+            logger.warning(
+                f"[pipeline:agent] Primary model '{MISTRAL_MODEL}' hit limit/quota ({primary_exc}); "
+                f"falling back to '{MISTRAL_FALLBACK_MODEL}'."
+            )
+            fallback_agent = _get_agent(MISTRAL_FALLBACK_MODEL)
+            if fallback_agent is None:
+                raise
+            result = fallback_agent.invoke({"messages": agent_messages})
+            ctx["active_model"] = MISTRAL_FALLBACK_MODEL
 
         if isinstance(result.get("structured_response"), AgentOutput):
             ctx["agent_output"] = result["structured_response"]
@@ -377,7 +447,8 @@ def _structure_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
         except Exception:
             pass
 
-    structurer = _get_structurer()
+    active_model = ctx.get("active_model") or MISTRAL_MODEL
+    structurer = _get_structurer(active_model) if active_model != MISTRAL_MODEL else _get_structurer()
     if structurer is None:
         ctx["agent_output"] = AgentOutput(reply=draft_reply or WELCOME_MESSAGE, intent="faq", items=[], query="")
         return ctx
@@ -387,15 +458,33 @@ def _structure_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
         f"{m.role}: {m.content}" for m in memory.recent_messages[-6:]
     ) or "None"
     memory_summary = _format_memory_block(memory) or "None"
+    structurer_input = {
+        "recent_chat": recent_chat,
+        "memory_summary": memory_summary,
+        "customer_message": ctx["normalized_text"],
+        "tool_observations": "\n".join(ctx.get("tool_observations") or []) or "None",
+        "draft_reply": draft_reply,
+    }
 
     try:
-        structured = structurer.invoke({
-            "recent_chat": recent_chat,
-            "memory_summary": memory_summary,
-            "customer_message": ctx["normalized_text"],
-            "tool_observations": "\n".join(ctx.get("tool_observations") or []) or "None",
-            "draft_reply": draft_reply,
-        })
+        try:
+            structured = structurer.invoke(structurer_input)
+        except Exception as primary_exc:
+            can_fallback = (
+                bool(MISTRAL_FALLBACK_MODEL)
+                and active_model != MISTRAL_FALLBACK_MODEL
+                and _is_quota_or_limit_error(primary_exc)
+            )
+            if not can_fallback:
+                raise
+            logger.warning(
+                f"[pipeline:structure] Model '{active_model}' hit limit/quota ({primary_exc}); "
+                f"falling back to '{MISTRAL_FALLBACK_MODEL}'."
+            )
+            fallback_structurer = _get_structurer(MISTRAL_FALLBACK_MODEL)
+            if fallback_structurer is None:
+                raise
+            structured = fallback_structurer.invoke(structurer_input)
         ctx["agent_output"] = (
             structured
             if isinstance(structured, AgentOutput)
