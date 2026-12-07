@@ -12,7 +12,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
-from langchain_groq import ChatGroq
+from langchain_mistralai import ChatMistralAI
 
 from schemas.orderSchema import AgentOutput, ChatResponse, MemoryContext, MemoryUpdates
 from services.guardrails import (
@@ -29,7 +29,7 @@ load_dotenv()
 logger = logging.getLogger("groqService")
 logger.setLevel(logging.INFO)
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "mistral-medium-3.5")
 
 SYSTEM_PROMPT = """You are *pikk*, a warm, helpful, and polite neighbourhood kirana store assistant on WhatsApp! You help local shoppers buy fresh groceries and daily household essentials easily.
 
@@ -124,20 +124,20 @@ STRUCTURER_PROMPT = ChatPromptTemplate.from_messages([
 ])
 
 
-def _create_llm(api_key: Optional[str] = None, temperature: float = 0.2) -> Optional[ChatGroq]:
-    resolved_key = api_key or os.getenv("GROQ_API_KEY")
+def _create_llm(api_key: Optional[str] = None, temperature: float = 0.2) -> Optional[ChatMistralAI]:
+    resolved_key = api_key or os.getenv("MISTRAL_API_KEY")
     if not resolved_key:
         return None
-    return ChatGroq(
-        model=GROQ_MODEL,
-        groq_api_key=resolved_key,
+    return ChatMistralAI(
+        model=MISTRAL_MODEL,
+        mistral_api_key=resolved_key,
         temperature=temperature,
-        request_timeout=15.0,
+        timeout=15.0,
         max_retries=2,
     )
 
 
-def build_kirana_agent(llm: Optional[ChatGroq] = None):
+def build_kirana_agent(llm: Optional[ChatMistralAI] = None):
     """Build the LangChain agent with external tools and safety middleware."""
     model = llm or _create_llm(temperature=0.2)
     if model is None:
@@ -157,7 +157,7 @@ def build_kirana_agent(llm: Optional[ChatGroq] = None):
     )
 
 
-def build_structurer_runnable(llm: Optional[ChatGroq] = None):
+def build_structurer_runnable(llm: Optional[ChatMistralAI] = None):
     """Build a LangChain Runnable that converts the agent reply into AgentOutput JSON."""
     model = llm or _create_llm(temperature=0.0)
     if model is None:
@@ -285,7 +285,7 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
     agent = ctx.get("agent_override") or _get_agent()
     if agent is None:
-        logger.warning("[pipeline:agent] GROQ_API_KEY missing; returning safe fallback.")
+        logger.warning("[pipeline:agent] MISTRAL_API_KEY missing; returning safe fallback.")
         ctx["short_circuit"] = ChatResponse(
             reply="Namaste! Our store helper is taking a quick moment—please send your message again in a few seconds! 🛒",
             intent="greeting",
@@ -295,7 +295,7 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
             original_text=original,
             normalized_text=normalized,
             guardrail_passed=False,
-            guardrail_flags=["missing_groq_api_key"],
+            guardrail_flags=["missing_mistral_api_key"],
         )
         return ctx
 
