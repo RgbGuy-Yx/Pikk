@@ -801,6 +801,42 @@ tr.low-stock {
   border-bottom: none;
 }
 
+.info-row-addr {
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.info-addr-val {
+  text-align: right;
+  max-width: 65%;
+  word-break: break-word;
+}
+
+.addr-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.addr-icon {
+  flex-shrink: 0;
+}
+
+.map-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--link);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.map-link:hover {
+  text-decoration: underline;
+}
+
 /* ─── Progress Steps ─── */
 .progress {
   display: flex;

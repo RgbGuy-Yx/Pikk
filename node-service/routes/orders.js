@@ -14,7 +14,13 @@ router.get('/', async (req, res, next) => {
     const { rows } = await query(`
       SELECT
         o.*,
-        json_build_object('name', c.name, 'phone', c.phone) AS customers,
+        cm.delivery_address AS delivery_address,
+        json_build_object(
+          'name', c.name,
+          'phone', c.phone,
+          'delivery_address', cm.delivery_address,
+          'preferences', COALESCE(cm.preferences, '{}'::jsonb)
+        ) AS customers,
         COALESCE(
           (
             SELECT json_agg(
@@ -37,6 +43,7 @@ router.get('/', async (req, res, next) => {
         ) AS order_items
       FROM orders o
       JOIN customers c ON c.phone = o.customer_phone
+      LEFT JOIN customer_memories cm ON cm.customer_phone = o.customer_phone
       ORDER BY o.created_at DESC
     `);
 

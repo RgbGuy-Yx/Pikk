@@ -9,6 +9,7 @@ const ordersRoutes = require('./routes/orders');
 const inventoryRoutes = require('./routes/inventory');
 const analyticsRoutes = require('./routes/analytics');
 const notificationsRoutes = require('./routes/notifications');
+const customersRoutes = require('./routes/customers');
 const { getPool } = require('./services/db');
 
 const app = express();
@@ -61,6 +62,7 @@ app.use('/orders', ordersRoutes);
 app.use('/inventory', inventoryRoutes);
 app.use('/analytics', analyticsRoutes);
 app.use('/notifications', notificationsRoutes);
+app.use('/customers', customersRoutes);
 
 app.use((req, res) => {
   res.status(404).json({

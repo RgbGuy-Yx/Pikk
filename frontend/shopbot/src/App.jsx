@@ -22,6 +22,7 @@ import {
 import OverviewTab from './components/OverviewTab';
 import OrderModal from './components/OrderModal';
 import ProductModal from './components/ProductModal';
+import AddressText from './components/AddressText';
 import {
   MOCK_ANALYTICS,
   MOCK_INVENTORY,
@@ -36,6 +37,7 @@ const EMPTY_PRODUCT = { name: '', price: '', stock_quantity: '', reorder_level: 
 function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [orders, setOrders] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [inventory, setInventory] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -84,26 +86,30 @@ function App() {
       const healthRes = await api.checkHealth();
       if (healthRes && healthRes.ok) {
         setConnectionMode('Live');
-        const [ordersData, inventoryData, analyticsData] = await Promise.all([
+        const [ordersData, inventoryData, analyticsData, customersData] = await Promise.all([
           api.getOrders(),
           api.getInventory(),
           api.getAnalytics(),
+          api.getCustomers().catch(() => null),
         ]);
         setOrders(ordersData);
         setInventory(inventoryData);
         setAnalytics(analyticsData);
+        setCustomers(Array.isArray(customersData) ? customersData : []);
         fetchNotifications();
       } else {
         setConnectionMode('Offline');
         setOrders(MOCK_ORDERS);
         setInventory(MOCK_INVENTORY);
         setAnalytics(MOCK_ANALYTICS);
+        setCustomers([]);
       }
     } catch {
       setConnectionMode('Offline');
       setOrders(MOCK_ORDERS);
       setInventory(MOCK_INVENTORY);
       setAnalytics(MOCK_ANALYTICS);
+      setCustomers([]);
     } finally {
       setLoading(false);
     }
@@ -201,11 +207,18 @@ function App() {
   };
 
   const getCustomersList = () => {
+    if (customers.length > 0) {
+      return customers;
+    }
     const list = {};
     orders.forEach(o => {
       const p = o.customer_phone;
       const n = o.customers?.name || 'Customer';
-      if (!list[p]) list[p] = { name: n, phone: p, totalOrders: 0, totalSpent: 0, firstOrder: o.created_at };
+      const addr = o.delivery_address || o.customers?.delivery_address || null;
+      if (!list[p]) {
+        list[p] = { name: n, phone: p, delivery_address: addr, totalOrders: 0, totalSpent: 0, firstOrder: o.created_at };
+      }
+      if (!list[p].delivery_address && addr) list[p].delivery_address = addr;
       list[p].totalOrders++;
       list[p].totalSpent += Number(o.total_amount);
       if (new Date(o.created_at) < new Date(list[p].firstOrder)) list[p].firstOrder = o.created_at;
@@ -216,17 +229,22 @@ function App() {
   const filteredOrders = orders.filter(o => {
     const statusMatch = orderFilter === 'all' || o.status === orderFilter;
     const q = searchQuery.toLowerCase();
+    const addr = (o.delivery_address || o.customers?.delivery_address || '').toLowerCase();
     return (
       statusMatch &&
       ((o.customers?.name || '').toLowerCase().includes(q) ||
         (o.customer_phone || '').includes(q) ||
+        addr.includes(q) ||
         String(o.id).includes(q))
     );
   });
 
   const filteredInventory = inventory.filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()));
   const filteredCustomers = getCustomersList().filter(
-    c => c.name.toLowerCase().includes(searchQuery.toLowerCase()) || c.phone.includes(searchQuery)
+    c =>
+      (c.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.phone || '').includes(searchQuery) ||
+      (c.delivery_address || '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const pendingCount = orders.filter(o => o.status === 'pending').length;
@@ -357,19 +375,21 @@ function App() {
                 <div className="table-card">
                   <table>
                     <thead>
-                      <tr><th>ID</th><th>Customer</th><th>Items</th><th>Total</th><th>Date</th><th>Status</th><th /></tr>
+                      <tr><th>ID</th><th>Customer</th><th>Delivery Address</th><th>Items</th><th>Total</th><th>Date</th><th>Status</th><th /></tr>
                     </thead>
                     <tbody>
                       {filteredOrders.length === 0 ? (
-                        <tr><td colSpan={7} className="empty">No orders found</td></tr>
+                        <tr><td colSpan={8} className="empty">No orders found</td></tr>
                       ) : (
                         filteredOrders.map(o => {
                           const items = o.order_items?.reduce((s, i) => s + Number(i.quantity), 0) || 0;
                           const St = STATUS_CONFIG[o.status]?.icon || Clock;
+                          const addr = o.delivery_address || o.customers?.delivery_address || null;
                           return (
                             <tr key={o.id} onClick={() => setSelectedOrder(o)} className="clickable">
                               <td className="mono">#{o.id}</td>
                               <td>{o.customers?.name || 'Customer'}</td>
+                              <td><AddressText address={addr} compact /></td>
                               <td>{items}</td>
                               <td className="mono">{'\u20B9'}{Number(o.total_amount).toFixed(0)}</td>
                               <td className="muted">{new Date(o.created_at).toLocaleDateString()}</td>
@@ -469,16 +489,17 @@ function App() {
                 <div className="table-card">
                   <table>
                     <thead>
-                      <tr><th>Name</th><th>Phone</th><th>First Order</th><th>Orders</th><th>Spent</th></tr>
+                      <tr><th>Name</th><th>Phone</th><th>Delivery Address</th><th>First Order</th><th>Orders</th><th>Spent</th></tr>
                     </thead>
                     <tbody>
                       {filteredCustomers.length === 0 ? (
-                        <tr><td colSpan={5} className="empty">No customers found</td></tr>
+                        <tr><td colSpan={6} className="empty">No customers found</td></tr>
                       ) : (
                         filteredCustomers.map((c, i) => (
                           <tr key={i}>
                             <td className="fw-500">{c.name}</td>
                             <td className="mono">{c.phone}</td>
+                            <td><AddressText address={c.delivery_address} compact /></td>
                             <td className="muted">{new Date(c.firstOrder).toLocaleDateString()}</td>
                             <td>{c.totalOrders}</td>
                             <td className="mono">{'\u20B9'}{c.totalSpent.toFixed(0)}</td>

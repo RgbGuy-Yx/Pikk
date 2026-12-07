@@ -11,6 +11,7 @@ async function requestJson(path, options) {
 export const api = {
   checkHealth: () => fetch(`${API_URL}/health`).catch(() => null),
   getOrders: () => requestJson('/orders'),
+  getCustomers: () => requestJson('/customers'),
   getInventory: () => requestJson('/inventory'),
   getAnalytics: () => requestJson('/analytics'),
   getNotifications: () => requestJson('/notifications'),

@@ -1,9 +1,11 @@
 import { X } from 'lucide-react';
 import { STATUS_CONFIG } from '../constants/dashboard';
+import AddressText from './AddressText';
 
 export default function OrderModal({ order, onClose, onUpdateStatus }) {
   const steps = ['pending', 'packaged', 'shipped', 'delivered'];
   const currentIdx = steps.indexOf(order.status === 'cancelled' ? '' : order.status);
+  const deliveryAddress = order.delivery_address || order.customers?.delivery_address || null;
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -15,6 +17,10 @@ export default function OrderModal({ order, onClose, onUpdateStatus }) {
         <div className="modal-body">
           <div className="info-row"><span className="muted">Customer</span><span>{order.customers?.name || 'Customer'}</span></div>
           <div className="info-row"><span className="muted">Phone</span><span className="mono">{order.customer_phone}</span></div>
+          <div className="info-row info-row-addr">
+            <span className="muted">Delivery Address</span>
+            <span className="info-addr-val"><AddressText address={deliveryAddress} /></span>
+          </div>
           <div className="info-row"><span className="muted">Date</span><span>{new Date(order.created_at).toLocaleString()}</span></div>
           <div className="info-row"><span className="muted">Total</span><span className="mono fw-500">{'\u20B9'}{Number(order.total_amount).toFixed(2)}</span></div>
 

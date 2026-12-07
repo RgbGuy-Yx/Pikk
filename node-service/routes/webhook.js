@@ -84,11 +84,14 @@ async function handleIncomingWebhookEvent({ message, contact, body }) {
     interactiveId = message.interactive.list_reply.id || '';
     const title = message.interactive.list_reply.title || '';
     messageText = title ? `Check price and availability of ${title}` : interactiveId;
+  } else if (message?.type === 'location' && message?.location) {
+    await intentRouter.handleSharedLocation(customerPhone, customerName, message.location);
+    return;
   } else if (message?.text?.body) {
     messageText = message.text.body;
   } else if (body?.text) {
     messageText = body.text;
-  } else if (message?.type && !['text', 'audio', 'interactive'].includes(message.type)) {
+  } else if (message?.type && !['text', 'audio', 'interactive', 'location'].includes(message.type)) {
     console.log(`[Webhook] Unsupported media type "${message.type}" from ${customerPhone}`);
     await sendWhatsAppMessage(
       customerPhone,

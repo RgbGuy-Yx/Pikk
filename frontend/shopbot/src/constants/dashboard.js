@@ -58,10 +58,11 @@ export const MOCK_ORDERS = [
   {
     id: 501,
     customer_phone: '919876543210',
+    delivery_address: 'Flat 402, Green Park',
     total_amount: 240,
     status: 'pending',
     created_at: '2026-06-12T10:15:30Z',
-    customers: { name: 'Yuvraj', phone: '919876543210' },
+    customers: { name: 'Yuvraj', phone: '919876543210', delivery_address: 'Flat 402, Green Park' },
     order_items: [
       { quantity: 2, unit_price: 45, products: { name: 'atta', unit: 'kg' } },
       { quantity: 1, unit_price: 150, products: { name: 'oil', unit: 'litre' } },
@@ -70,19 +71,21 @@ export const MOCK_ORDERS = [
   {
     id: 502,
     customer_phone: '918888888888',
+    delivery_address: 'Sector 14, Gurgaon',
     total_amount: 200,
     status: 'delivered',
     created_at: '2026-06-11T14:30:22Z',
-    customers: { name: 'Aarav Sharma', phone: '918888888888' },
+    customers: { name: 'Aarav Sharma', phone: '918888888888', delivery_address: 'Sector 14, Gurgaon' },
     order_items: [{ quantity: 5, unit_price: 40, products: { name: 'bread', unit: 'piece' } }],
   },
   {
     id: 503,
     customer_phone: '919876543210',
+    delivery_address: 'Flat 402, Green Park',
     total_amount: 540,
     status: 'shipped',
     created_at: '2026-06-11T09:12:05Z',
-    customers: { name: 'Yuvraj', phone: '919876543210' },
+    customers: { name: 'Yuvraj', phone: '919876543210', delivery_address: 'Flat 402, Green Park' },
     order_items: [
       { quantity: 3, unit_price: 120, products: { name: 'daal', unit: 'kg' } },
       { quantity: 3, unit_price: 60, products: { name: 'milk', unit: 'litre' } },

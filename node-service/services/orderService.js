@@ -14,7 +14,7 @@ const QR_IMAGE_PATH = path.join(__dirname, '..', 'assets', 'qr_image.png.jpeg');
  * Service to orchestrate business logic for placing and cancelling orders via Neon Postgres.
  */
 class OrderService {
-  async processIncomingOrder(items, customerPhone, customerName) {
+  async processIncomingOrder(items, customerPhone, customerName, deliveryAddress = null) {
     if (!items || items.length === 0) {
       await sendWhatsAppMessage(customerPhone, "Please specify what you want to order. For example: '2kg atta'.");
       return { success: false, reason: 'Empty items' };
@@ -85,13 +85,15 @@ class OrderService {
           notFoundItems.map(i => `• ${i.name}`).join('\n');
       }
 
+      const addressLine = deliveryAddress ? `\n*Delivery Address:* ${deliveryAddress}\n` : '';
+
       const receiptMessage = `🛒 *Order Placed Successfully!*
 
 Dhanyawad! Aapka order receive ho gaya hai.
 
 *Order ID:* #${orderId}
 *Status:* Pending (Tayar kiya ja raha hai)
-
+${addressLine}
 *Items Ordered:*
 ${itemLinesText}
 

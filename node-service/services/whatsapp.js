@@ -157,6 +157,108 @@ async function sendWhatsAppList(to, headerText, bodyText, buttonLabel, sections,
 }
 
 /**
+ * Sends a Meta WhatsApp Location Request prompt (native "Send Location" button).
+ */
+async function sendWhatsAppLocationRequest(to, bodyText) {
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'location_request_message',
+      body: {
+        text: String(bodyText || 'Please share your delivery location.').slice(0, 1024),
+      },
+      action: {
+        name: 'send_location',
+      },
+    },
+  };
+
+  return postMessagesPayload(payload, 'LocationRequest', `Body:\n${bodyText}`);
+}
+
+/**
+ * Sends a Meta WhatsApp CTA URL button (opens an external https:// link).
+ */
+async function sendWhatsAppCtaUrl(to, bodyText, displayText, url, headerText = '', footerText = '') {
+  const interactive = {
+    type: 'cta_url',
+    body: { text: String(bodyText || '').slice(0, 1024) },
+    action: {
+      name: 'cta_url',
+      parameters: {
+        display_text: String(displayText || 'Open Link').slice(0, 20),
+        url,
+      },
+    },
+  };
+  if (headerText) {
+    interactive.header = { type: 'text', text: String(headerText).slice(0, 60) };
+  }
+  if (footerText) {
+    interactive.footer = { text: String(footerText).slice(0, 60) };
+  }
+
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive,
+  };
+
+  return postMessagesPayload(payload, 'CtaUrl', `Body:\n${bodyText}\nCTA: [${displayText}] -> ${url}`);
+}
+
+/**
+ * Sends an interactive media carousel (2-10 cards with image link/id and quick-reply/CTA actions).
+ */
+async function sendWhatsAppCarousel(to, bodyText, cards = []) {
+  const formattedCards = cards.slice(0, 10).map((card, idx) => ({
+    card_index: idx,
+    type: 'cta_url',
+    header: {
+      type: 'image',
+      image: card.imageId ? { id: card.imageId } : { link: card.imageUrl },
+    },
+    body: {
+      text: String(card.body || '').slice(0, 160),
+    },
+    action: card.url
+      ? {
+          name: 'cta_url',
+          parameters: {
+            display_text: String(card.buttonText || 'View').slice(0, 20),
+            url: card.url,
+          },
+        }
+      : {
+          name: 'quick_reply',
+          parameters: {
+            id: String(card.id || `card_${idx}`),
+            title: String(card.buttonText || 'Select').slice(0, 20),
+          },
+        },
+  }));
+
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'carousel',
+      body: { text: String(bodyText || '').slice(0, 1024) },
+      action: { cards: formattedCards },
+    },
+  };
+
+  return postMessagesPayload(payload, 'Carousel', `Body: ${bodyText}\nCards: ${formattedCards.length}`);
+}
+
+/**
  * Marks an incoming WhatsApp message as read (blue ticks).
  */
 async function markWhatsAppMessageRead(messageId) {
@@ -303,6 +405,9 @@ module.exports = {
   sendWhatsAppMessage,
   sendWhatsAppButtons,
   sendWhatsAppList,
+  sendWhatsAppLocationRequest,
+  sendWhatsAppCtaUrl,
+  sendWhatsAppCarousel,
   markWhatsAppMessageRead,
   sendWhatsAppImageBuffer,
   sendWhatsAppImageFromFile,

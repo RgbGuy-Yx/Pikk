@@ -4,6 +4,8 @@ const {
   sendWhatsAppMessage,
   sendWhatsAppButtons,
   sendWhatsAppList,
+  sendWhatsAppLocationRequest,
+  sendWhatsAppCtaUrl,
 } = require('./whatsapp');
 const orderService = require('./orderService');
 const memoryService = require('./memoryService');
@@ -39,7 +41,19 @@ class IntentRouterService {
         assistantReply: 'Confirmed order from cart.',
         draftCart: [],
       });
-      return orderService.processIncomingOrder(memoryContext.draft_cart, cleanPhone, cleanName);
+      const orderRes = await orderService.processIncomingOrder(
+        memoryContext.draft_cart,
+        cleanPhone,
+        cleanName,
+        memoryContext.delivery_address
+      );
+      if (orderRes.success && !memoryContext.delivery_address) {
+        await sendWhatsAppLocationRequest(
+          cleanPhone,
+          `📍 Please share your delivery location (or type your address) so we can deliver Order #${orderRes.orderId} quickly!`
+        );
+      }
+      return orderRes;
     }
 
     if (interactiveId === 'cancel_draft_cart' && hasDraftCart) {
@@ -62,6 +76,25 @@ class IntentRouterService {
       return this.handleOrderStatus(cleanPhone, cleanName, text);
     }
 
+    if (interactiveId === 'store_info') {
+      const storeUrl = (process.env.STORE_URL || '').trim();
+      const infoMsg =
+        '🏪 *pikk Kirana Store*\n\n' +
+        '🕒 *Timings:* Open daily, 8:00 AM – 10:00 PM\n' +
+        '🛵 *Delivery:* Fast local doorstep delivery\n' +
+        '💳 *Payments:* UPI QR & Cash accepted';
+      if (storeUrl.startsWith('https://')) {
+        await sendWhatsAppCtaUrl(cleanPhone, infoMsg, 'Visit Store', storeUrl, 'Store Info');
+      } else {
+        await sendWhatsAppMessage(cleanPhone, infoMsg);
+      }
+      await memoryService.saveCustomerMemory(cleanPhone, cleanName, {
+        userText: text,
+        assistantReply: infoMsg,
+      });
+      return { success: true, intent: 'faq' };
+    }
+
     // 3. Call Python AI pipeline with memory context
     const result = await pythonClient.parseIntent(text, cleanPhone, memoryContext);
     console.log('[IntentRouter] Result:', JSON.stringify(result, null, 2));
@@ -79,7 +112,20 @@ class IntentRouterService {
           memoryUpdates: result.memory_updates,
           draftCart: [],
         });
-        return orderService.processIncomingOrder(memoryContext.draft_cart, cleanPhone, cleanName);
+        const effectiveAddress = result.memory_updates?.delivery_address || memoryContext.delivery_address;
+        const orderRes = await orderService.processIncomingOrder(
+          memoryContext.draft_cart,
+          cleanPhone,
+          cleanName,
+          effectiveAddress
+        );
+        if (orderRes.success && !effectiveAddress) {
+          await sendWhatsAppLocationRequest(
+            cleanPhone,
+            `📍 Please share your delivery location (or type your address) so we can deliver Order #${orderRes.orderId} quickly!`
+          );
+        }
+        return orderRes;
       }
       const emptyCartMsg = "Your cart is currently empty! Tell me what groceries you'd like to order (for example: *2kg atta and 1 litre oil*). 🛒";
       await sendWhatsAppMessage(cleanPhone, emptyCartMsg);
@@ -232,6 +278,37 @@ class IntentRouterService {
     }
 
     return { success: true, intent: 'order_status' };
+  }
+
+  async handleSharedLocation(phone, name, location) {
+    const cleanPhone = phone || '919876543210';
+    const cleanName = name || 'Customer';
+    const lat = location?.latitude;
+    const lng = location?.longitude;
+    const labelParts = [location?.name, location?.address].filter(Boolean);
+    const mapsLink = lat !== undefined && lng !== undefined ? `https://maps.google.com/?q=${lat},${lng}` : '';
+
+    let formattedAddress = labelParts.join(', ');
+    if (mapsLink) {
+      formattedAddress = formattedAddress ? `${formattedAddress} (${mapsLink})` : mapsLink;
+    }
+    if (!formattedAddress) {
+      formattedAddress = 'Shared WhatsApp Location';
+    }
+
+    const replyMsg =
+      `📍 Got your delivery location!\n\n` +
+      `*Saved Address:* ${formattedAddress}\n\n` +
+      `We'll deliver your groceries here. Let me know if you'd like to order anything else! 😊`;
+
+    await memoryService.saveCustomerMemory(cleanPhone, cleanName, {
+      userText: `[Shared Location] ${formattedAddress}`,
+      assistantReply: replyMsg,
+      memoryUpdates: { delivery_address: formattedAddress, preferences: {} },
+    });
+
+    await sendWhatsAppMessage(cleanPhone, replyMsg);
+    return { success: true, intent: 'location_saved', delivery_address: formattedAddress };
   }
 }
 
