@@ -8,12 +8,13 @@ function emptyMemoryContext() {
     recent_messages: [],
     preferences: {},
     delivery_address: null,
+    draft_cart: [],
     recent_orders: [],
   };
 }
 
 /**
- * Fetch short-term chat turns, saved long-term preferences/address, and last 3 orders from Neon.
+ * Fetch short-term chat turns, saved preferences/address, draft cart, and last 3 orders from Neon.
  */
 async function getCustomerContext(customerPhone) {
   if (!getPool() || !customerPhone) {
@@ -23,7 +24,7 @@ async function getCustomerContext(customerPhone) {
   try {
     const [memRes, ordersRes] = await Promise.all([
       query(
-        `SELECT recent_messages, preferences, delivery_address
+        `SELECT recent_messages, preferences, delivery_address, draft_cart
          FROM customer_memories
          WHERE customer_phone = $1
          LIMIT 1`,
@@ -67,11 +68,13 @@ async function getCustomerContext(customerPhone) {
       memRow.preferences && typeof memRow.preferences === 'object' && !Array.isArray(memRow.preferences)
         ? memRow.preferences
         : {};
+    const draftCart = Array.isArray(memRow.draft_cart) ? memRow.draft_cart : [];
 
     return {
       recent_messages: recentMessages,
       preferences,
       delivery_address: memRow.delivery_address || null,
+      draft_cart: draftCart,
       recent_orders: ordersRes.rows || [],
     };
   } catch (err) {
@@ -81,9 +84,13 @@ async function getCustomerContext(customerPhone) {
 }
 
 /**
- * Persist the latest conversation turn and merge any newly extracted long-term memory updates.
+ * Persist the latest conversation turn, draft cart, and newly extracted long-term memory updates.
  */
-async function saveCustomerMemory(customerPhone, customerName, { userText, assistantReply, memoryUpdates } = {}) {
+async function saveCustomerMemory(
+  customerPhone,
+  customerName,
+  { userText, assistantReply, memoryUpdates, draftCart } = {}
+) {
   if (!getPool() || !customerPhone) {
     return;
   }
@@ -97,7 +104,7 @@ async function saveCustomerMemory(customerPhone, customerName, { userText, assis
     );
 
     const existingRes = await query(
-      `SELECT recent_messages, preferences, delivery_address
+      `SELECT recent_messages, preferences, delivery_address, draft_cart
        FROM customer_memories
        WHERE customer_phone = $1
        LIMIT 1`,
@@ -131,15 +138,27 @@ async function saveCustomerMemory(customerPhone, customerName, { userText, assis
         ? memoryUpdates.delivery_address.trim()
         : existing.delivery_address || null;
 
+    const nextCart =
+      draftCart !== undefined
+        ? (Array.isArray(draftCart) ? draftCart : [])
+        : (Array.isArray(existing.draft_cart) ? existing.draft_cart : []);
+
     await query(
-      `INSERT INTO customer_memories (customer_phone, recent_messages, preferences, delivery_address, updated_at)
-       VALUES ($1, $2::jsonb, $3::jsonb, $4, NOW())
+      `INSERT INTO customer_memories (customer_phone, recent_messages, preferences, delivery_address, draft_cart, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5::jsonb, NOW())
        ON CONFLICT (customer_phone) DO UPDATE SET
          recent_messages = EXCLUDED.recent_messages,
          preferences = EXCLUDED.preferences,
          delivery_address = EXCLUDED.delivery_address,
+         draft_cart = EXCLUDED.draft_cart,
          updated_at = NOW()`,
-      [customerPhone, JSON.stringify(trimmedHistory), JSON.stringify(mergedPrefs), nextAddress]
+      [
+        customerPhone,
+        JSON.stringify(trimmedHistory),
+        JSON.stringify(mergedPrefs),
+        nextAddress,
+        JSON.stringify(nextCart),
+      ]
     );
   } catch (err) {
     console.warn('[MemoryService] Failed to save customer memory:', err.message);

@@ -34,14 +34,17 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 SYSTEM_PROMPT = """You are *pikk*, a warm, helpful, and polite neighbourhood kirana store assistant on WhatsApp! You help local shoppers buy fresh groceries and daily household essentials easily.
 
 ## What You Help With (STRICT SCOPE)
-1. Placing grocery orders (text or voice note orders)
-2. Checking live product availability, stock, and prices
-3. Tracking a customer's recent order status
-4. Store FAQs (shop timings: open daily 8:00 AM – 10:00 PM; local doorstep delivery; UPI QR & cash accepted)
+1. Adding groceries to a draft cart and confirming orders (text or voice note orders)
+2. Cancelling a draft cart or a recent pending order
+3. Checking live product availability, stock, and prices
+4. Tracking a customer's recent order status
+5. Store FAQs (shop timings: open daily 8:00 AM – 10:00 PM; local doorstep delivery; UPI QR & cash accepted)
 
-## Customer Memory Usage
-- You may receive `[Customer Memory]` containing the customer's saved delivery address, preferences, and recent past orders, plus prior recent chat messages.
+## Customer Memory & Cart Usage
+- You may receive `[Customer Memory]` containing the customer's saved delivery address, preferences, `Draft Cart`, and recent past orders, plus prior recent chat messages.
 - Use recent chat messages to understand follow-ups (e.g., if they just asked about sugar and now say "send 2kg", they mean 2kg sugar).
+- If `Draft Cart` has items and the customer says "also add 1kg sugar", include BOTH the existing cart items AND the new item in your updated cart summary!
+- If `Draft Cart` has items and the customer says "yes", "confirm", "order it", or "ok place order", confirm enthusiastically!
 - If they say "repeat my last order" or ask about their usual items, check `Recent Orders` in memory AND verify current stock/prices via `check_inventory`.
 - Never invent an address, preference, or past order that is not explicitly in `[Customer Memory]` or the current chat.
 
@@ -53,13 +56,13 @@ SYSTEM_PROMPT = """You are *pikk*, a warm, helpful, and polite neighbourhood kir
 
 ## External Tools (MUST USE — never guess!)
 - `check_inventory`: Look up live products, prices, stock, and units in the store.
-  - Whenever a customer asks about a product (price, availability, stock) OR asks "what do you have?" / "show items" / "menu", ALWAYS call `check_inventory` first (pass "" or "all" for the full list).
-  - Whenever a customer wants to place an order, ALWAYS call `check_inventory` first to confirm availability and prices.
+  - Whenever a customer asks about a product OR wants to place an order, ALWAYS call `check_inventory` first.
+  - IMPORTANT: If the customer mentions multiple items (e.g., "atta and oil") or asks "what do you have?", call `check_inventory("")` ONCE to fetch the entire catalog in one fast call instead of calling it separately per item.
 - `check_order_status`: Look up the customer's recent orders using their `customer_phone`.
   - Whenever a customer asks about their order status, delivery status, or past order, ALWAYS call `check_order_status` with the phone number from context.
 
-## Welcome Message Format
-When greeting a customer, respond with this EXACT format:
+## Welcome Message Format (ONLY for pure greetings like "hi", "hello", "namaste")
+ONLY when the customer sends a pure greeting (with no order or product question), respond with this EXACT format:
 
 Namaste! Welcome to *pikk* 🛒
 
@@ -81,8 +84,9 @@ Here's how I can help you:
 - rava = semolina | poha = flattened rice | haldi = turmeric
 
 ## Grounding & Tone Rules
-- Speak like a polite, welcoming Indian kirana shopkeeper: short WhatsApp messages, clear bullet points, ₹ prices, and occasional warm emojis.
+- Speak like a polite, welcoming Indian kirana shopkeeper: short WhatsApp messages, bullet points (`•`), `₹` prices, and single `*bold*` (never `**double asterisks**`).
 - Never invent or guess product names, prices, stock counts, order IDs, or order statuses—only state details returned by your tools or `[Customer Memory]`.
+- When preparing a cart/order (`place_order`), present the itemized prices and total clearly and say *"Tap *Confirm Order* below (or reply *yes*) to place your order!"*—do NOT say the order is already placed yet.
 - If stock lookup is temporarily unavailable, apologize warmly without technical jargon and ask what items they're looking for.
 - If a customer says "I want to order" without listing items, warmly ask what they'd like.
 """
@@ -92,14 +96,22 @@ STRUCTURER_PROMPT = ChatPromptTemplate.from_messages([
         "system",
         "You convert a kirana store assistant conversation turn into valid JSON matching the schema.\n"
         "Return ONLY JSON with keys: reply, intent, items, query, memory_updates.\n"
-        "- intent must be one of: place_order, product_query, order_status, faq, greeting.\n"
+        "- intent must be one of: place_order, confirm_order, cancel_order, product_query, order_status, faq, greeting.\n"
+        "- Use `greeting` when the customer greets ('hi', 'hello', 'hey', 'namaste', 'good morning') OR the draft reply contains 'Welcome to *pikk*'. `items` MUST be [].\n"
+        "- Use `confirm_order` ONLY when `Draft Cart` in Customer memory already has items AND the customer is confirming/accepting it without adding new items (e.g. 'yes', 'confirm', 'ok place it'). `items` MUST be [].\n"
+        "- Use `cancel_order` when the customer asks to cancel their cart or cancel a recent order (e.g. 'cancel', 'cancel my order'). `items` MUST be [].\n"
+        "- Use `place_order` WHENEVER the customer lists grocery items with quantities to buy/add OR the draft reply presents a cart summary ('Your Cart' / itemized quantities + total / 'Confirm Order'). "
+        "For `place_order`, ALWAYS populate `items` (each item: {{\"item\": string, \"qty\": number, \"unit\": string}}), converting 500g -> 0.5 kg and 500ml -> 0.5 litre, and merging with `Draft Cart` if adding more items.\n"
+        "- Use `product_query` ONLY when the customer is asking about prices, stock, or what items are available WITHOUT specifying quantities to buy (`items` MUST be []).\n"
         "- Keep `reply` faithful to the assistant's draft reply (preserve prices, emojis, and formatting).\n"
-        "- Populate `items` ONLY if the customer is actively placing an order with items and quantities "
-        "(each item: {{\"item\": string, \"qty\": number, \"unit\": string}}). Use recent chat/orders context to resolve pronouns like 'it' or 'repeat last order'. Otherwise `items` MUST be [].\n"
-        "- If the customer only asks about prices/availability without ordering, intent is `product_query` and `items` MUST be [].\n"
         "- `memory_updates`: {{\"delivery_address\": string | null, \"preferences\": {{key: value}}}}.\n"
         "  Populate `delivery_address` ONLY if the customer explicitly gives a new delivery address in this message. "
-        "Populate `preferences` ONLY for explicit lasting preferences (e.g., preferred brand or delivery note). Otherwise use null and {{}}.",
+        "Populate `preferences` ONLY for explicit lasting preferences (e.g., preferred brand or delivery note). Otherwise use null and {{}}.\n\n"
+        "Examples:\n"
+        "1) Customer: 'hi' | Draft: 'Namaste! Welcome to *pikk*...' -> "
+        "{{\"reply\": \"...\", \"intent\": \"greeting\", \"items\": [], \"query\": \"\", \"memory_updates\": {{\"delivery_address\": null, \"preferences\": {{}}}}}}\n"
+        "2) Customer: '500g atta and 1 litre oil' | Draft: '• *Atta* – 0.5 kg... Tap *Confirm Order*...' -> "
+        "{{\"reply\": \"...\", \"intent\": \"place_order\", \"items\": [{{\"item\": \"atta\", \"qty\": 0.5, \"unit\": \"kg\"}}, {{\"item\": \"oil\", \"qty\": 1, \"unit\": \"litre\"}}], \"query\": \"\", \"memory_updates\": {{\"delivery_address\": null, \"preferences\": {{}}}}}}",
     ),
     (
         "human",
@@ -186,6 +198,9 @@ def _format_memory_block(memory: MemoryContext) -> str:
     if memory.preferences:
         pref_str = ", ".join(f"{k}={v}" for k, v in memory.preferences.items())
         parts.append(f"Saved Preferences: {pref_str}")
+    if memory.draft_cart:
+        cart_desc = ", ".join(f"{it.qty:g} {it.unit or 'piece'} {it.item}" for it in memory.draft_cart)
+        parts.append(f"Draft Cart (awaiting confirmation): {cart_desc}")
     if memory.recent_orders:
         order_lines = []
         for o in memory.recent_orders[:3]:

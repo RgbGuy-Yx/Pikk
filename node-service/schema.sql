@@ -51,14 +51,18 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 6. Customer Memories Table (Short-Term Recent Turns + Long-Term Preferences)
+-- 6. Customer Memories Table (Short-Term Recent Turns + Long-Term Preferences + Draft Cart)
 CREATE TABLE IF NOT EXISTS customer_memories (
   customer_phone TEXT PRIMARY KEY REFERENCES customers(phone) ON DELETE CASCADE,
   recent_messages JSONB NOT NULL DEFAULT '[]'::JSONB,
   preferences JSONB NOT NULL DEFAULT '{}'::JSONB,
   delivery_address TEXT,
+  draft_cart JSONB NOT NULL DEFAULT '[]'::JSONB,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE customer_memories
+  ADD COLUMN IF NOT EXISTS draft_cart JSONB NOT NULL DEFAULT '[]'::JSONB;
 
 -- 7. Atomic Order & Stock Deduction RPC Function
 CREATE OR REPLACE FUNCTION create_order_atomic(
@@ -179,6 +183,61 @@ BEGIN
     'valid_items', v_valid_items,
     'out_of_stock_items', v_out_of_stock,
     'not_found_items', v_not_found
+  );
+END;
+$$;
+
+-- 8. Atomic Order Cancellation & Stock Restoration RPC Function
+CREATE OR REPLACE FUNCTION cancel_order_atomic(
+  p_customer_phone TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_order RECORD;
+  v_item RECORD;
+BEGIN
+  SELECT *
+  INTO v_order
+  FROM orders
+  WHERE customer_phone = p_customer_phone
+    AND status <> 'cancelled'
+  ORDER BY created_at DESC
+  LIMIT 1
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', FALSE, 'reason', 'no_active_order');
+  END IF;
+
+  IF v_order.status <> 'pending' THEN
+    RETURN jsonb_build_object(
+      'ok', FALSE,
+      'reason', 'already_processed',
+      'order_id', v_order.id,
+      'status', v_order.status
+    );
+  END IF;
+
+  UPDATE orders
+  SET status = 'cancelled'
+  WHERE id = v_order.id;
+
+  FOR v_item IN
+    SELECT product_id, quantity
+    FROM order_items
+    WHERE order_id = v_order.id
+  LOOP
+    UPDATE products
+    SET stock_quantity = stock_quantity + v_item.quantity
+    WHERE id = v_item.product_id;
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'ok', TRUE,
+    'order_id', v_order.id,
+    'total_amount', v_order.total_amount
   );
 END;
 $$;

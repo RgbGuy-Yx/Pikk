@@ -34,7 +34,7 @@ function createPythonServiceClient() {
         console.error('[pythonClient] parseIntent error:', error.response?.data || error.message);
         return {
           reply: 'Sorry, I had trouble processing that. Please try again.',
-          intent: 'greeting',
+          intent: 'faq',
           items: [],
           query: '',
           memory_updates: { delivery_address: null, preferences: {} },

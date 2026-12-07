@@ -1,7 +1,15 @@
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
-IntentType = Literal["place_order", "product_query", "order_status", "faq", "greeting"]
+IntentType = Literal[
+    "place_order",
+    "confirm_order",
+    "cancel_order",
+    "product_query",
+    "order_status",
+    "faq",
+    "greeting",
+]
 
 
 class OrderItem(BaseModel):
@@ -27,11 +35,12 @@ class RecentOrderSummary(BaseModel):
 
 
 class MemoryContext(BaseModel):
-    """Short-term turns, long-term preferences, and recent orders injected by Node.js."""
+    """Short-term turns, long-term preferences, draft cart, and recent orders injected by Node.js."""
 
     recent_messages: List[MemoryMessage] = Field(default_factory=list)
     preferences: Dict[str, str] = Field(default_factory=dict)
     delivery_address: Optional[str] = None
+    draft_cart: List[OrderItem] = Field(default_factory=list)
     recent_orders: List[RecentOrderSummary] = Field(default_factory=list)
 
 

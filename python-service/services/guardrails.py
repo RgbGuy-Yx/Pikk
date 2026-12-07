@@ -176,6 +176,82 @@ class InputSafetyMiddleware(AgentMiddleware):
         return None
 
 
+def format_for_whatsapp(text: str) -> str:
+    """Convert standard Markdown emitted by LLMs into clean WhatsApp formatting."""
+    if not text:
+        return ""
+    formatted = text.strip()
+    # Convert **bold** -> *bold*
+    formatted = re.sub(r"\*\*(.+?)\*\*", r"*\1*", formatted)
+    # Convert ### Heading -> *Heading*
+    formatted = re.sub(r"(?m)^#{1,6}\s*(.+?)\s*$", r"*\1*", formatted)
+    # Convert [label](url) -> label (url)
+    formatted = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 (\2)", formatted)
+    # Convert leading '- item' -> '• item'
+    formatted = re.sub(r"(?m)^\s*-\s+", "• ", formatted)
+    return formatted
+
+
+_UNIT_ALIASES = {
+    "g": "gm",
+    "gm": "gm",
+    "gms": "gm",
+    "gram": "gm",
+    "grams": "gm",
+    "kg": "kg",
+    "kgs": "kg",
+    "kilo": "kg",
+    "kilogram": "kg",
+    "kilograms": "kg",
+    "ml": "ml",
+    "millilitre": "ml",
+    "milliliter": "ml",
+    "l": "litre",
+    "lt": "litre",
+    "ltr": "litre",
+    "liter": "litre",
+    "liters": "litre",
+    "litre": "litre",
+    "litres": "litre",
+    "pc": "piece",
+    "pcs": "piece",
+    "piece": "piece",
+    "pieces": "piece",
+    "dozen": "dozen",
+    "dz": "dozen",
+    "pkt": "packet",
+    "pack": "packet",
+    "packet": "packet",
+    "packets": "packet",
+}
+
+
+def normalize_quantity_to_catalog_unit(
+    qty: float,
+    requested_unit: Optional[str],
+    catalog_unit: Optional[str],
+) -> tuple[float, str, bool]:
+    """Convert customer units (e.g., 500g -> 0.5 kg) to match the store catalog unit."""
+    req = _UNIT_ALIASES.get((requested_unit or "").strip().lower(), (requested_unit or "piece").strip().lower())
+    cat = _UNIT_ALIASES.get((catalog_unit or "").strip().lower(), (catalog_unit or "piece").strip().lower())
+
+    if req == cat:
+        return qty, catalog_unit or cat, False
+
+    conversions = {
+        ("gm", "kg"): qty / 1000.0,
+        ("kg", "gm"): qty * 1000.0,
+        ("ml", "litre"): qty / 1000.0,
+        ("litre", "ml"): qty * 1000.0,
+        ("dozen", "piece"): qty * 12.0,
+    }
+    converted = conversions.get((req, cat))
+    if converted is not None:
+        return round(converted, 4), catalog_unit or cat, True
+
+    return qty, catalog_unit or cat, False
+
+
 def _numbers_close(a: float, b: float, tol: float = 0.05) -> bool:
     return abs(a - b) <= tol
 
@@ -194,7 +270,7 @@ def _build_grounded_order_reply(
     valid_entries: List[Dict[str, Any]],
     unavailable_notes: List[str],
 ) -> str:
-    lines = ["Here is your order summary from our store stock:\n"]
+    lines = ["Here is your cart summary from our current stock:\n"]
     grand_total = 0.0
     for entry in valid_entries:
         p = entry["product"]
@@ -207,6 +283,7 @@ def _build_grounded_order_reply(
     lines.append(f"\n*Total:* ₹{grand_total:.2f}")
     if unavailable_notes:
         lines.append("\n⚠️ *Currently Unavailable:*\n" + "\n".join(f"• {n}" for n in unavailable_notes))
+    lines.append("\nTap *Confirm Order* below (or reply *yes*) to place your order!")
     return "\n".join(lines)
 
 
@@ -310,6 +387,7 @@ def apply_output_guardrails(
             valid_entries: List[Dict[str, Any]] = []
             unavailable_notes: List[str] = []
             grand_total = 0.0
+            any_unit_converted = False
 
             for ordered in items:
                 matches = filter_inventory_products(catalog, ordered.item)
@@ -319,27 +397,36 @@ def apply_output_guardrails(
                     continue
 
                 product = matches[0]
+                norm_qty, norm_unit, converted = normalize_quantity_to_catalog_unit(
+                    ordered.qty,
+                    ordered.unit,
+                    product.get("unit", "piece"),
+                )
+                if converted:
+                    any_unit_converted = True
+                    flags.append(f"unit_normalized:{product['name']}")
+
                 available = float(product.get("stock_quantity", 0))
-                if available < ordered.qty:
+                if available < norm_qty:
                     flags.append(f"insufficient_stock:{product['name']}")
                     unavailable_notes.append(
-                        f"{product['name']} (asked for {ordered.qty:g}, only {available:g} {product.get('unit', 'piece')} left)"
+                        f"{product['name']} (asked for {norm_qty:g} {norm_unit}, only {available:g} {product.get('unit', 'piece')} left)"
                     )
                     continue
 
                 unit_price = float(product["price"])
-                line_total = ordered.qty * unit_price
+                line_total = norm_qty * unit_price
                 allowed_prices.append(line_total)
                 grand_total += line_total
 
                 validated_items.append(
                     OrderItem(
                         item=product["name"],
-                        qty=ordered.qty,
-                        unit=ordered.unit or product.get("unit", "piece"),
+                        qty=norm_qty,
+                        unit=norm_unit,
                     )
                 )
-                valid_entries.append({"product": product, "qty": ordered.qty})
+                valid_entries.append({"product": product, "qty": norm_qty})
 
             if grand_total > 0:
                 allowed_prices.append(grand_total)
@@ -354,7 +441,7 @@ def apply_output_guardrails(
                     + "\n".join(f"• {n}" for n in unavailable_notes)
                     + "\n\nLet me know if you'd like something else! 😊"
                 )
-            elif unavailable_notes or any(
+            elif any_unit_converted or unavailable_notes or any(
                 not any(_numbers_close(mentioned, ok_p) for ok_p in allowed_prices)
                 for mentioned in _extract_prices(reply)
             ):
@@ -416,7 +503,14 @@ def apply_output_guardrails(
         flags.append("empty_reply_fallback")
         reply = WELCOME_MESSAGE
 
-    guardrail_passed = len(flags) == 0 or flags == ["inventory_unverified"]
+    reply = format_for_whatsapp(reply)
+
+    non_blocking_flags = {"inventory_unverified"}
+    blocking_flags = [
+        f for f in flags
+        if f not in non_blocking_flags and not f.startswith("unit_normalized:")
+    ]
+    guardrail_passed = len(blocking_flags) == 0
     if not guardrail_passed:
         logger.warning(f"[guardrail:output] Phone={phone} | Flags={flags}")
 

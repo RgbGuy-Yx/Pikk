@@ -17,6 +17,7 @@ from services.guardrails import (  # noqa: E402
     InputSafetyMiddleware,
     apply_output_guardrails,
     detect_input_violation,
+    format_for_whatsapp,
     sanitize_memory_updates,
 )
 from services.groqService import build_kirana_agent, run_ai_pipeline  # noqa: E402
@@ -300,6 +301,38 @@ class TestLangChainPipelineAndGuardrails(unittest.TestCase):
         data = resp.json()
         self.assertEqual(data["memory_updates"]["delivery_address"], "Flat 402, Green Park")
         self.assertEqual(len(captured["messages"]), 3)
+
+    @patch("services.guardrails.fetch_inventory_catalog", return_value=(True, SAMPLE_CATALOG))
+    def test_unit_conversion_500g_atta_and_500ml_oil(self, _mock_inv):
+        agent_out = AgentOutput(
+            reply="Adding 500 gm atta and 500 ml oil.",
+            intent="place_order",
+            items=[
+                OrderItem(item="atta", qty=500, unit="gm"),
+                OrderItem(item="oil", qty=500, unit="ml"),
+            ],
+            query="atta, oil",
+        )
+        res = apply_output_guardrails(
+            agent_out,
+            original_text="500g atta and 500ml oil",
+            normalized_text="500g atta and 500ml oil",
+            phone="919876543210",
+        )
+        self.assertTrue(res.guardrail_passed)
+        self.assertEqual(res.items[0].qty, 0.5)
+        self.assertEqual(res.items[0].unit, "kg")
+        self.assertEqual(res.items[1].qty, 0.5)
+        self.assertEqual(res.items[1].unit, "litre")
+        self.assertIn("97.50", res.reply)
+
+    def test_whatsapp_markdown_formatter(self):
+        raw = "### Store Menu\n- **Atta** is ₹45/kg\nVisit [pikk](https://example.com)"
+        out = format_for_whatsapp(raw)
+        self.assertIn("*Store Menu*", out)
+        self.assertIn("• *Atta* is ₹45/kg", out)
+        self.assertIn("pikk (https://example.com)", out)
+        self.assertNotIn("**", out)
 
 
 if __name__ == "__main__":

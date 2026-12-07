@@ -1,6 +1,10 @@
 const express = require('express');
 const { createPythonServiceClient } = require('../services/pythonClient');
-const { downloadWhatsAppMedia } = require('../services/whatsapp');
+const {
+  downloadWhatsAppMedia,
+  markWhatsAppMessageRead,
+  sendWhatsAppMessage,
+} = require('../services/whatsapp');
 const intentRouter = require('../services/intentRouter');
 
 const router = express.Router();
@@ -31,6 +35,7 @@ router.get('/', (req, res) => {
 
 async function handleIncomingWebhookEvent({ message, contact, body }) {
   let messageText = '';
+  let interactiveId = '';
   const customerPhone = message?.from || body?.phone || body?.customerPhone;
   const customerName = contact?.profile?.name || body?.name || body?.customerName || 'Customer';
 
@@ -39,34 +44,66 @@ async function handleIncomingWebhookEvent({ message, contact, body }) {
     return;
   }
 
+  // Show blue ticks immediately on real Meta messages
+  if (message?.id) {
+    markWhatsAppMessageRead(message.id).catch(() => {});
+  }
+
   console.log('--- Processing Incoming Webhook ---');
 
   const mediaId = message?.audio?.id || body?.audio_id || body?.audioId;
   if (mediaId) {
     console.log(`[Webhook] Audio message received with ID: ${mediaId}`);
-    const { buffer } = await downloadWhatsAppMedia(mediaId);
-    const transRes = await pythonClient.transcribeAudio(buffer, 'audio.ogg');
+    try {
+      const { buffer } = await downloadWhatsAppMedia(mediaId);
+      const transRes = await pythonClient.transcribeAudio(buffer, 'audio.ogg');
 
-    if (transRes && transRes.ok && transRes.transcript) {
-      messageText = transRes.transcript;
-      console.log(`[Webhook] Sarvam translate output: "${messageText}"`);
-    } else {
-      console.error('[Webhook] Transcription failed:', transRes?.error);
+      if (transRes && transRes.ok && transRes.transcript) {
+        messageText = transRes.transcript;
+        console.log(`[Webhook] Sarvam translate output: "${messageText}"`);
+      } else {
+        console.error('[Webhook] Transcription failed:', transRes?.error);
+        await sendWhatsAppMessage(
+          customerPhone,
+          "Sorry, I couldn't hear that voice note clearly! 🎤 Could you please send it again or type your grocery list?"
+        );
+        return;
+      }
+    } catch (err) {
+      console.error('[Webhook] Audio processing error:', err.message);
+      await sendWhatsAppMessage(
+        customerPhone,
+        "Sorry, I had trouble opening that voice note! 🎤 Please try typing your grocery list instead."
+      );
       return;
     }
+  } else if (message?.interactive?.button_reply) {
+    interactiveId = message.interactive.button_reply.id || '';
+    messageText = message.interactive.button_reply.title || interactiveId;
+  } else if (message?.interactive?.list_reply) {
+    interactiveId = message.interactive.list_reply.id || '';
+    const title = message.interactive.list_reply.title || '';
+    messageText = title ? `Check price and availability of ${title}` : interactiveId;
   } else if (message?.text?.body) {
     messageText = message.text.body;
   } else if (body?.text) {
     messageText = body.text;
+  } else if (message?.type && !['text', 'audio', 'interactive'].includes(message.type)) {
+    console.log(`[Webhook] Unsupported media type "${message.type}" from ${customerPhone}`);
+    await sendWhatsAppMessage(
+      customerPhone,
+      'Namaste! 🙏 I can currently understand *text messages* and *voice notes*. Please type or speak the grocery items you need! 🛒'
+    );
+    return;
   }
 
   if (!messageText || !messageText.trim()) {
-    console.log(`[Webhook] Non-text/empty message from ${customerPhone}; skipping.`);
+    console.log(`[Webhook] Empty message from ${customerPhone}; skipping.`);
     return;
   }
 
   console.log(`[Webhook] phone=${customerPhone} | text="${messageText}"`);
-  await intentRouter.processIncomingMessage(messageText, customerPhone, customerName);
+  await intentRouter.processIncomingMessage(messageText, customerPhone, customerName, { interactiveId });
 }
 
 router.post('/', (req, res) => {
@@ -76,7 +113,6 @@ router.post('/', (req, res) => {
 
   const hasDirectTestPayload = Boolean(req.body?.text || req.body?.audio_id || req.body?.audioId);
   if (!message && !hasDirectTestPayload) {
-    // Cleanly ignore Meta status updates (sent/delivered/read) or non-message events
     return res.status(200).json({ received: true, status: 'ignored_event' });
   }
 
@@ -90,7 +126,6 @@ router.post('/', (req, res) => {
     setTimeout(() => processedMessageIds.delete(messageId), 10 * 60 * 1000);
   }
 
-  // Acknowledge immediately so Meta does not retry during AI cold starts
   res.status(200).json({
     received: true,
     status: 'accepted',
