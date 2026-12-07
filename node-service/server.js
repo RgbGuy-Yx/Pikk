@@ -1,15 +1,15 @@
-require('dotenv').config();
+const { loadEnv } = require('./services/env');
+loadEnv();
 
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
 
 const webhookRoutes = require('./routes/webhook');
 const ordersRoutes = require('./routes/orders');
 const inventoryRoutes = require('./routes/inventory');
 const analyticsRoutes = require('./routes/analytics');
 const notificationsRoutes = require('./routes/notifications');
-const { createSupabaseClient } = require('./services/supabase');
+const { getPool } = require('./services/db');
 
 const app = express();
 const port = Number(process.env.PORT) || 3001;
@@ -23,16 +23,33 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static assets (QR code image, etc.)
-app.use('/assets', express.static(path.join(__dirname, '..', 'python-service', 'assets')));
+app.locals.db = getPool();
 
-app.locals.supabase = createSupabaseClient();
+app.get('/health', async (req, res) => {
+  const pool = getPool();
+  if (!pool) {
+    return res.json({
+      ok: true,
+      service: 'node-service',
+      database: 'offline',
+    });
+  }
 
-app.get('/health', (req, res) => {
-  res.json({
-    ok: true,
-    service: 'node-service',
-  });
+  try {
+    await pool.query('SELECT 1');
+    return res.json({
+      ok: true,
+      service: 'node-service',
+      database: 'neon',
+    });
+  } catch (err) {
+    return res.status(503).json({
+      ok: false,
+      service: 'node-service',
+      database: 'error',
+      error: err.message,
+    });
+  }
 });
 
 app.use('/webhook', webhookRoutes);

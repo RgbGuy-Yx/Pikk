@@ -1,5 +1,4 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
-import shutil
 import tempfile
 import os
 import logging

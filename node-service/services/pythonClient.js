@@ -6,7 +6,7 @@ const FormData = require('form-data');
  */
 function createPythonServiceClient() {
   const baseURL = process.env.PYTHON_SERVICE_URL || 'http://localhost:8000';
-  const timeout = Number(process.env.PYTHON_SERVICE_TIMEOUT_MS) || 30000;
+  const timeout = Number(process.env.PYTHON_SERVICE_TIMEOUT_MS) || 60000;
 
   const client = axios.create({
     baseURL,
@@ -22,7 +22,7 @@ function createPythonServiceClient() {
      */
     async parseIntent(text, phone) {
       try {
-        const response = await client.post('/api/intent', { text, phone: phone || 'unknown' }, { timeout: 45000 });
+        const response = await client.post('/api/intent', { text, phone: phone || 'unknown' }, { timeout });
         return response.data;
       } catch (error) {
         console.error('[pythonClient] parseIntent error:', error.response?.data || error.message);
@@ -39,10 +39,10 @@ function createPythonServiceClient() {
     async transcribeAudio(audioBuffer, filename) {
       const fname = filename || 'audio.ogg';
       const mimeType = fname.endsWith('.mp3') ? 'audio/mpeg' : 'audio/ogg';
-      
+
       try {
         console.log(`[pythonClient] Transcribing audio: ${fname} (${audioBuffer.length} bytes, ${mimeType})`);
-        
+
         const formData = new FormData();
         formData.append('file', audioBuffer, {
           filename: fname,
@@ -51,10 +51,10 @@ function createPythonServiceClient() {
 
         const response = await client.post('/api/transcribe', formData, {
           headers: formData.getHeaders(),
-          timeout: 30000,
+          timeout,
         });
 
-        console.log(`[pythonClient] Transcription response:`, response.data);
+        console.log('[pythonClient] Transcription response:', response.data);
         return response.data;
       } catch (error) {
         const errMsg = error.response?.data?.detail || error.message;
@@ -62,7 +62,6 @@ function createPythonServiceClient() {
         return { ok: false, transcript: '', error: errMsg };
       }
     },
-
   };
 }
 

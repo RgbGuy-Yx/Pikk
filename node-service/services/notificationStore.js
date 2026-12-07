@@ -1,7 +1,9 @@
-const notifications = [];
+const { getPool, query } = require('./db');
+
+const memoryNotifications = [];
 let nextId = 1;
 
-function addNotification(type, message, product) {
+function addMemoryNotification(type, message, product) {
   const notification = {
     id: nextId++,
     type,
@@ -11,41 +13,98 @@ function addNotification(type, message, product) {
     createdAt: Date.now(),
   };
 
-  notifications.push(notification);
+  memoryNotifications.push(notification);
+  if (memoryNotifications.length > 100) {
+    memoryNotifications.splice(0, memoryNotifications.length - 100);
+  }
+  return notification;
+}
 
-  if (notifications.length > 100) {
-    notifications.splice(0, notifications.length - 100);
+function formatDbRow(row) {
+  return {
+    id: row.id,
+    type: row.type,
+    message: row.message,
+    product: row.product || null,
+    read: Boolean(row.read),
+    createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+  };
+}
+
+async function addNotification(type, message, product) {
+  if (getPool()) {
+    try {
+      const { rows } = await query(
+        `INSERT INTO notifications (type, message, product, read)
+         VALUES ($1, $2, $3::jsonb, false)
+         RETURNING *`,
+        [type, message, product ? JSON.stringify(product) : null]
+      );
+      if (rows[0]) {
+        return formatDbRow(rows[0]);
+      }
+    } catch (err) {
+      console.warn('[notifications] DB insert fallback to memory:', err.message);
+    }
   }
 
-  return notification;
+  return addMemoryNotification(type, message, product);
 }
 
-function getNotifications() {
-  return [...notifications].sort((a, b) => b.createdAt - a.createdAt);
+async function getNotificationsPayload() {
+  if (getPool()) {
+    try {
+      const { rows } = await query(
+        `SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100`
+      );
+      const formatted = rows.map(formatDbRow);
+      const unreadCount = formatted.filter(n => !n.read).length;
+      return { notifications: formatted, unreadCount };
+    } catch (err) {
+      console.warn('[notifications] DB fetch fallback to memory:', err.message);
+    }
+  }
+
+  const sorted = [...memoryNotifications].sort((a, b) => b.createdAt - a.createdAt);
+  const unreadCount = memoryNotifications.filter(n => !n.read).length;
+  return { notifications: sorted, unreadCount };
 }
 
-function getUnreadCount() {
-  return notifications.filter(n => !n.read).length;
-}
+async function markRead(id) {
+  if (getPool()) {
+    try {
+      const { rows } = await query(
+        `UPDATE notifications SET read = true WHERE id = $1 RETURNING *`,
+        [Number(id)]
+      );
+      if (rows[0]) {
+        return formatDbRow(rows[0]);
+      }
+      return null;
+    } catch (err) {
+      console.warn('[notifications] DB markRead fallback to memory:', err.message);
+    }
+  }
 
-function markRead(id) {
-  const notification = notifications.find(n => n.id === id);
+  const notification = memoryNotifications.find(n => n.id === id);
   if (notification) notification.read = true;
-  return notification;
+  return notification || null;
 }
 
-function removeNotification(id) {
-  const idx = notifications.findIndex(n => n.id === id);
-  if (idx === -1) return false;
-  notifications.splice(idx, 1);
-  return true;
-}
+async function removeRead() {
+  if (getPool()) {
+    try {
+      const { rowCount } = await query(`DELETE FROM notifications WHERE read = true`);
+      return rowCount || 0;
+    } catch (err) {
+      console.warn('[notifications] DB removeRead fallback to memory:', err.message);
+    }
+  }
 
-function removeRead() {
   let count = 0;
-  for (let i = notifications.length - 1; i >= 0; i--) {
-    if (notifications[i].read) {
-      notifications.splice(i, 1);
+  for (let i = memoryNotifications.length - 1; i >= 0; i--) {
+    if (memoryNotifications[i].read) {
+      memoryNotifications.splice(i, 1);
       count++;
     }
   }
@@ -54,9 +113,7 @@ function removeRead() {
 
 module.exports = {
   addNotification,
-  getNotifications,
-  getUnreadCount,
+  getNotificationsPayload,
   markRead,
-  removeNotification,
   removeRead,
 };

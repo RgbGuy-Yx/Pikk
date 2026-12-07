@@ -1,9 +1,3 @@
-<img width="1869" height="868" alt="image 2" src="https://github.com/user-attachments/assets/19ada008-c20c-45ad-9850-6dc273f4b4be" />
-<img width="1870" height="875" alt="image1" src="https://github.com/user-attachments/assets/e4c48762-f6ef-4a7b-a947-00fb8eb7dfab" />
-
-
-https://github.com/user-attachments/assets/188e5043-4047-4f3d-9afd-39a60ef67714
-
 # Pikk
 AI-powered WhatsApp storefront for kirana (grocery) stores in India. Customers order via WhatsApp text or Hindi voice notes. The system parses orders with AI, checks inventory, and sends confirmations back on WhatsApp. Store owners get a React dashboard to manage everything.
 
@@ -12,9 +6,9 @@ AI-powered WhatsApp storefront for kirana (grocery) stores in India. Customers o
 | Layer | Tech |
 |---|---|
 | Backend | Node.js, Express.js |
-| AI Service | Python, FastAPI, Groq (LLaMA 3.3), Sarvam AI |
+| AI Service | Python, FastAPI, LangChain (Runnables, `create_agent`, Guardrails), Groq (LLaMA 3.3), Sarvam AI |
 | Frontend | React, Vite, Recharts |
-| Database | Supabase (PostgreSQL) |
+| Database | Neon (PostgreSQL) |
 | WhatsApp | Meta WhatsApp Cloud API |
 
 ## Architecture
@@ -23,16 +17,16 @@ AI-powered WhatsApp storefront for kirana (grocery) stores in India. Customers o
 Customer (WhatsApp)
        |
        v
-[Node.js Service] -----> [Python Service] (Groq, Sarvam)
-       |                           |
-       v                           v
-[Supabase DB]              [React Dashboard] (Owner UI)
+[Node.js Service] <----> [Python Service] (LangChain, Groq, Sarvam)
+       |      |
+       v      +--------> [React Dashboard] (Owner UI)
+[Neon Postgres]
 ```
 
-- **Node.js** handles webhooks, order orchestration, inventory, and REST APIs for the dashboard.
-- **Python** handles AI (order parsing, voice transcription).
-- **React** is the owner dashboard for managing products, orders, and viewing analytics.
-- **Supabase** stores products, customers, orders, and order items.
+- **Node.js** handles webhooks, async order orchestration, atomic inventory updates, persistent alerts, and REST APIs for the dashboard.
+- **Python** handles AI via a LangChain Runnable pipeline (`create_agent` with external tool calls, input safety middleware, and live-catalog grounding guardrails) plus Sarvam AI voice transcription/translation.
+- **React** is the owner dashboard for managing products, orders, notifications, and viewing analytics.
+- **Neon** stores products, customers, orders, order items, and notifications.
 
 ## Workflow
 

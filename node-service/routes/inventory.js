@@ -1,22 +1,16 @@
 const express = require('express');
-const { createSupabaseClient } = require('../services/supabase');
+const { getPool, query } = require('../services/db');
 
 const router = express.Router();
-const supabase = createSupabaseClient();
 
 // Get all products
 router.get('/', async (req, res, next) => {
   try {
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
-    const { data, error } = await supabase
-      .from('products')
-      .select('*')
-      .order('name', { ascending: true });
-
-    if (error) throw error;
-    res.json(data);
+    const { rows } = await query('SELECT * FROM products ORDER BY name ASC');
+    res.json(rows);
   } catch (err) {
     next(err);
   }
@@ -26,29 +20,29 @@ router.get('/', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const { name, price, stock_quantity, reorder_level, unit } = req.body;
-    
+
     if (!name || price === undefined || stock_quantity === undefined) {
       return res.status(400).json({ error: 'Name, price and stock_quantity are required' });
     }
 
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
 
-    const { data, error } = await supabase
-      .from('products')
-      .insert({
+    const { rows } = await query(
+      `INSERT INTO products (name, price, stock_quantity, reorder_level, unit)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [
         name,
-        price: Number(price),
-        stock_quantity: Number(stock_quantity),
-        reorder_level: reorder_level !== undefined ? Number(reorder_level) : 10.0,
-        unit: unit || 'piece'
-      })
-      .select()
-      .single();
+        Number(price),
+        Number(stock_quantity),
+        reorder_level !== undefined ? Number(reorder_level) : 10.0,
+        unit || 'piece',
+      ]
+    );
 
-    if (error) throw error;
-    res.status(201).json(data);
+    res.status(201).json(rows[0]);
   } catch (err) {
     next(err);
   }
@@ -60,26 +54,49 @@ router.put('/:id', async (req, res, next) => {
     const { id } = req.params;
     const { name, price, stock_quantity, reorder_level, unit } = req.body;
 
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
 
-    const updateFields = {};
-    if (name !== undefined) updateFields.name = name;
-    if (price !== undefined) updateFields.price = Number(price);
-    if (stock_quantity !== undefined) updateFields.stock_quantity = Number(stock_quantity);
-    if (reorder_level !== undefined) updateFields.reorder_level = Number(reorder_level);
-    if (unit !== undefined) updateFields.unit = unit;
+    const fields = [];
+    const values = [];
 
-    const { data, error } = await supabase
-      .from('products')
-      .update(updateFields)
-      .eq('id', id)
-      .select()
-      .single();
+    if (name !== undefined) {
+      values.push(name);
+      fields.push(`name = $${values.length}`);
+    }
+    if (price !== undefined) {
+      values.push(Number(price));
+      fields.push(`price = $${values.length}`);
+    }
+    if (stock_quantity !== undefined) {
+      values.push(Number(stock_quantity));
+      fields.push(`stock_quantity = $${values.length}`);
+    }
+    if (reorder_level !== undefined) {
+      values.push(Number(reorder_level));
+      fields.push(`reorder_level = $${values.length}`);
+    }
+    if (unit !== undefined) {
+      values.push(unit);
+      fields.push(`unit = $${values.length}`);
+    }
 
-    if (error) throw error;
-    res.json(data);
+    if (fields.length === 0) {
+      return res.status(400).json({ error: 'No fields provided to update' });
+    }
+
+    values.push(Number(id));
+    const { rows } = await query(
+      `UPDATE products SET ${fields.join(', ')} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+
+    res.json(rows[0]);
   } catch (err) {
     next(err);
   }
@@ -90,16 +107,11 @@ router.delete('/:id', async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
 
-    const { error } = await supabase
-      .from('products')
-      .delete()
-      .eq('id', id);
-
-    if (error) throw error;
+    await query('DELETE FROM products WHERE id = $1', [Number(id)]);
     res.json({ success: true, message: `Product ${id} deleted` });
   } catch (err) {
     next(err);

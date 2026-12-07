@@ -30,3 +30,6 @@ Thumbs.db
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
+.neon
+node_modules/
+.env.local

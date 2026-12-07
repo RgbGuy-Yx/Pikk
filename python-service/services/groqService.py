@@ -29,7 +29,7 @@ load_dotenv()
 logger = logging.getLogger("groqService")
 logger.setLevel(logging.INFO)
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 SYSTEM_PROMPT = """You are pikk, a friendly and helpful AI assistant for "pikk" — your favourite neighbourhood kirana store! We deliver fresh groceries, daily essentials, and daily household items right to your doorstep.
 
@@ -263,8 +263,3 @@ ai_pipeline = translate_runnable | agent_runnable | guardrail_runnable
 def run_ai_pipeline(text: str, phone: str = "unknown") -> ChatResponse:
     """Execute the full LCEL Runnable pipeline and return a validated ChatResponse."""
     return ai_pipeline.invoke({"text": text, "phone": phone})
-
-
-def chat(text: str, phone: str = "unknown") -> dict:
-    """Backward-compatible wrapper returning a plain dict."""
-    return run_ai_pipeline(text=text, phone=phone).model_dump()

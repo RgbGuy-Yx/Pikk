@@ -13,7 +13,7 @@ logger = logging.getLogger("agentTools")
 logger.setLevel(logging.INFO)
 
 NODE_SERVICE_URL = os.getenv("NODE_SERVICE_URL", "http://localhost:3001").rstrip("/")
-HTTP_TIMEOUT_SECONDS = float(os.getenv("NODE_SERVICE_TIMEOUT_SECONDS", "5.0"))
+HTTP_TIMEOUT_SECONDS = float(os.getenv("NODE_SERVICE_TIMEOUT_SECONDS", "20.0"))
 
 
 def fetch_inventory_catalog() -> tuple[bool, List[Dict[str, Any]]]:

@@ -1,0 +1,12 @@
+{
+  "name": "pikk",
+  "private": true,
+  "scripts": {
+    "build": "npm --prefix frontend/shopbot run build",
+    "start": "npm --prefix node-service start"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.17",
+    "@neon/env": "^2.1.20"
+  }
+}

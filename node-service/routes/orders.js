@@ -1,30 +1,46 @@
 const express = require('express');
-const { createSupabaseClient } = require('../services/supabase');
+const { getPool, query } = require('../services/db');
 const { sendWhatsAppMessage } = require('../services/whatsapp');
 
 const router = express.Router();
-const supabase = createSupabaseClient();
 
 // Get all orders with customer details and line items
 router.get('/', async (req, res, next) => {
   try {
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
-    const { data, error } = await supabase
-      .from('orders')
-      .select(`
-        *,
-        customers(name, phone),
-        order_items(
-          *,
-          products(*)
-        )
-      `)
-      .order('created_at', { ascending: false });
 
-    if (error) throw error;
-    res.json(data);
+    const { rows } = await query(`
+      SELECT
+        o.*,
+        json_build_object('name', c.name, 'phone', c.phone) AS customers,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'id', oi.id,
+                'order_id', oi.order_id,
+                'product_id', oi.product_id,
+                'quantity', oi.quantity,
+                'unit_price', oi.unit_price,
+                'created_at', oi.created_at,
+                'products', row_to_json(p.*)
+              )
+              ORDER BY oi.id ASC
+            )
+            FROM order_items oi
+            JOIN products p ON p.id = oi.product_id
+            WHERE oi.order_id = o.id
+          ),
+          '[]'::json
+        ) AS order_items
+      FROM orders o
+      JOIN customers c ON c.phone = o.customer_phone
+      ORDER BY o.created_at DESC
+    `);
+
+    res.json(rows);
   } catch (err) {
     next(err);
   }
@@ -35,36 +51,37 @@ router.put('/:id/status', async (req, res, next) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
-    
+
     if (!status) {
       return res.status(400).json({ error: 'Status is required' });
     }
 
-    if (!supabase) {
+    if (!getPool()) {
       return res.status(500).json({ error: 'Database unavailable' });
     }
 
-    // Fetch order with customer info before updating
-    const { data: order } = await supabase
-      .from('orders')
-      .select('*, customers(name, phone)')
-      .eq('id', id)
-      .single();
+    const orderRes = await query(
+      `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone_ref
+       FROM orders o
+       LEFT JOIN customers c ON c.phone = o.customer_phone
+       WHERE o.id = $1`,
+      [Number(id)]
+    );
+    const existingOrder = orderRes.rows[0];
 
-    const { data, error } = await supabase
-      .from('orders')
-      .update({ status })
-      .eq('id', id)
-      .select()
-      .single();
+    if (!existingOrder) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
 
-    if (error) throw error;
+    const { rows } = await query(
+      'UPDATE orders SET status = $1 WHERE id = $2 RETURNING *',
+      [status, Number(id)]
+    );
 
-    // Notify customer via WhatsApp
-    if (order?.customers?.phone) {
-      const phone = order.customers.phone;
-      const name = order.customers.name || 'there';
-      const orderId = order.id;
+    if (existingOrder.customer_phone_ref) {
+      const phone = existingOrder.customer_phone_ref;
+      const name = existingOrder.customer_name || 'there';
+      const orderId = existingOrder.id;
 
       const messages = {
         pending: `Hi ${name}! Your order #${orderId} has been received and is pending.`,
@@ -81,7 +98,7 @@ router.put('/:id/status', async (req, res, next) => {
       }
     }
 
-    res.json(data);
+    res.json(rows[0]);
   } catch (err) {
     next(err);
   }
