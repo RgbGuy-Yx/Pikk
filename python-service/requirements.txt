@@ -7,5 +7,5 @@ python-multipart
 pydantic
 langchain
 langchain-core
-langchain-mistralai
+langchain-groq
 langgraph

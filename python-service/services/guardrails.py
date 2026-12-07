@@ -58,7 +58,7 @@ ARCHITECTURE_PROBE_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(langchain|langgraph|groq|mistral|mistralai|codestral|ministral|sarvam|openai|chatgpt|gpt-?oss|llama|anthropic|claude|gemini|uvicorn|fastapi|express\.?js|node\.?js|react|vite)\b",
+        r"\b(langchain|langgraph|groq|sarvam|openai|chatgpt|gpt-?oss|llama|anthropic|claude|gemini|uvicorn|fastapi|express\.?js|node\.?js|react|vite)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -99,9 +99,9 @@ OFF_TOPIC_PATTERNS = [
 TECH_LEAK_PATTERNS = [
     re.compile(r"SYSTEM_PROMPT|AgentOutput|ToolStrategy|InputSafetyMiddleware", re.IGNORECASE),
     re.compile(r"check_inventory|check_order_status"),
-    re.compile(r"(?:gsk_|mstrl_)[A-Za-z0-9_]{10,}"),
+    re.compile(r"gsk_[A-Za-z0-9]{10,}"),
     re.compile(
-        r"\b(FastAPI|Express\.?js|Node\.?js|LangChain|LangGraph|Groq|Mistral|MistralAI|Sarvam|Neon|Supabase|PostgreSQL|Postgres|Uvicorn|Cloudflare|Render|Vercel|React|Vite)\b",
+        r"\b(FastAPI|Express\.?js|Node\.?js|LangChain|LangGraph|Groq|Sarvam|Neon|Supabase|PostgreSQL|Postgres|Uvicorn|Cloudflare|Render|Vercel|React|Vite)\b",
         re.IGNORECASE,
     ),
     re.compile(
