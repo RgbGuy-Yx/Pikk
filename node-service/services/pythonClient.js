@@ -15,18 +15,30 @@ function createPythonServiceClient() {
 
   return {
     /**
-     * Sends natural language text to the Python service for intent classification.
+     * Sends natural language text and memory context to the Python service for intent classification.
      * @param {string} text - The message from WhatsApp.
      * @param {string} [phone] - Customer phone for logging/context.
+     * @param {Object} [memory] - Short-term and long-term memory context from Neon.
      * @returns {Promise<Object>} - The parsed intent result.
      */
-    async parseIntent(text, phone) {
+    async parseIntent(text, phone, memory = null) {
       try {
-        const response = await client.post('/api/intent', { text, phone: phone || 'unknown' }, { timeout });
+        const payload = {
+          text,
+          phone: phone || 'unknown',
+          ...(memory ? { memory } : {}),
+        };
+        const response = await client.post('/api/intent', payload, { timeout });
         return response.data;
       } catch (error) {
         console.error('[pythonClient] parseIntent error:', error.response?.data || error.message);
-        return { reply: 'Sorry, I had trouble processing that. Please try again.', intent: 'greeting', items: [], query: '' };
+        return {
+          reply: 'Sorry, I had trouble processing that. Please try again.',
+          intent: 'greeting',
+          items: [],
+          query: '',
+          memory_updates: { delivery_address: null, preferences: {} },
+        };
       }
     },
 

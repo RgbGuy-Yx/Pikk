@@ -51,7 +51,16 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 6. Atomic Order & Stock Deduction RPC Function
+-- 6. Customer Memories Table (Short-Term Recent Turns + Long-Term Preferences)
+CREATE TABLE IF NOT EXISTS customer_memories (
+  customer_phone TEXT PRIMARY KEY REFERENCES customers(phone) ON DELETE CASCADE,
+  recent_messages JSONB NOT NULL DEFAULT '[]'::JSONB,
+  preferences JSONB NOT NULL DEFAULT '{}'::JSONB,
+  delivery_address TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 7. Atomic Order & Stock Deduction RPC Function
 CREATE OR REPLACE FUNCTION create_order_atomic(
   p_customer_phone TEXT,
   p_customer_name TEXT,

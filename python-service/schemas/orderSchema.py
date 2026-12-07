@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 IntentType = Literal["place_order", "product_query", "order_status", "faq", "greeting"]
@@ -13,13 +13,52 @@ class OrderItem(BaseModel):
     )
 
 
+class MemoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class RecentOrderSummary(BaseModel):
+    id: int
+    status: str
+    total_amount: float
+    created_at: Optional[str] = None
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class MemoryContext(BaseModel):
+    """Short-term turns, long-term preferences, and recent orders injected by Node.js."""
+
+    recent_messages: List[MemoryMessage] = Field(default_factory=list)
+    preferences: Dict[str, str] = Field(default_factory=dict)
+    delivery_address: Optional[str] = None
+    recent_orders: List[RecentOrderSummary] = Field(default_factory=list)
+
+
+class MemoryUpdates(BaseModel):
+    """Newly discovered long-term customer facts to persist back to Neon."""
+
+    delivery_address: Optional[str] = Field(
+        default=None,
+        description="New delivery address explicitly shared by the customer, else null",
+    )
+    preferences: Dict[str, str] = Field(
+        default_factory=dict,
+        description="New lasting shopping preferences (e.g., brand or delivery note), else {}",
+    )
+
+
 class IntentRequest(BaseModel):
     text: str = Field(default="", description="Incoming customer message text")
     phone: str = Field(default="unknown", description="Customer phone number")
+    memory: Optional[MemoryContext] = Field(
+        default=None,
+        description="Optional short-term and long-term customer memory context from Node.js",
+    )
 
 
 class AgentOutput(BaseModel):
-    """Structured output contract produced by the LangChain agent."""
+    """Structured output contract produced by the LangChain agent pipeline."""
 
     reply: str = Field(..., description="Natural language response from the bot")
     intent: IntentType = Field(
@@ -33,6 +72,10 @@ class AgentOutput(BaseModel):
     query: str = Field(
         default="",
         description="Product name or question topic if relevant, else empty string",
+    )
+    memory_updates: MemoryUpdates = Field(
+        default_factory=MemoryUpdates,
+        description="New delivery address or shopping preferences discovered in this turn",
     )
 
 

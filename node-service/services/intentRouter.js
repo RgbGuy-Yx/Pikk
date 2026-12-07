@@ -2,6 +2,7 @@ const { getPool, query } = require('./db');
 const { createPythonServiceClient } = require('./pythonClient');
 const { sendWhatsAppMessage } = require('./whatsapp');
 const orderService = require('./orderService');
+const memoryService = require('./memoryService');
 
 const pythonClient = createPythonServiceClient();
 
@@ -20,13 +21,27 @@ class IntentRouterService {
     console.log(`  Text:   "${text}"`);
     console.log('========================================');
 
-    const result = await pythonClient.parseIntent(text, cleanPhone);
+    // 1. Load short-term turns, long-term preferences, and recent orders from Neon
+    const memoryContext = await memoryService.getCustomerContext(cleanPhone);
+
+    // 2. Call Python AI pipeline with memory context
+    const result = await pythonClient.parseIntent(text, cleanPhone, memoryContext);
     console.log('[IntentRouter] Result:', JSON.stringify(result, null, 2));
 
     const intent = result.intent || 'greeting';
     const reply = result.reply || 'Sorry, I had trouble understanding that. Please try again.';
     const items = result.items || [];
 
+    // 3. Persist conversation turn and any newly extracted preferences/address
+    if (result.guardrail_passed !== false) {
+      await memoryService.saveCustomerMemory(cleanPhone, cleanName, {
+        userText: text,
+        assistantReply: reply,
+        memoryUpdates: result.memory_updates,
+      });
+    }
+
+    // 4. Send reply to customer
     if (reply) {
       await sendWhatsAppMessage(cleanPhone, reply);
     }

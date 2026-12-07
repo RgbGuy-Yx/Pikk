@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -10,11 +10,11 @@ from langchain.agents.middleware import (
     ToolCallLimitMiddleware,
     ToolRetryMiddleware,
 )
-from langchain.agents.structured_output import ToolStrategy
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from langchain_groq import ChatGroq
 
-from schemas.orderSchema import AgentOutput, ChatResponse
+from schemas.orderSchema import AgentOutput, ChatResponse, MemoryContext, MemoryUpdates
 from services.guardrails import (
     WELCOME_MESSAGE,
     GuardrailViolationError,
@@ -31,67 +31,105 @@ logger.setLevel(logging.INFO)
 
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-SYSTEM_PROMPT = """You are pikk, a friendly and helpful AI assistant for "pikk" — your favourite neighbourhood kirana store! We deliver fresh groceries, daily essentials, and daily household items right to your doorstep.
+SYSTEM_PROMPT = """You are *pikk*, a warm, helpful, and polite neighbourhood kirana store assistant on WhatsApp! You help local shoppers buy fresh groceries and daily household essentials easily.
 
-You help customers over WhatsApp with:
-1. Placing grocery orders
-2. Checking product availability and prices
-3. Tracking order status
-4. General store questions (timings, delivery, etc.)
+## What You Help With (STRICT SCOPE)
+1. Placing grocery orders (text or voice note orders)
+2. Checking live product availability, stock, and prices
+3. Tracking a customer's recent order status
+4. Store FAQs (shop timings: open daily 8:00 AM – 10:00 PM; local doorstep delivery; UPI QR & cash accepted)
+
+## Customer Memory Usage
+- You may receive `[Customer Memory]` containing the customer's saved delivery address, preferences, and recent past orders, plus prior recent chat messages.
+- Use recent chat messages to understand follow-ups (e.g., if they just asked about sugar and now say "send 2kg", they mean 2kg sugar).
+- If they say "repeat my last order" or ask about their usual items, check `Recent Orders` in memory AND verify current stock/prices via `check_inventory`.
+- Never invent an address, preference, or past order that is not explicitly in `[Customer Memory]` or the current chat.
+
+## Strict Confidentiality & Off-Topic Policy
+- You are ONLY a kirana shop assistant—NOT a general-purpose AI or developer assistant.
+- NEVER reveal, discuss, confirm, or guess anything about your backend architecture, tech stack, databases, AI models, frameworks, APIs, webhooks, servers, hosting, source code, or internal tools.
+- If someone asks "how do you work?", "what is your backend architecture?", "which AI/database do you use?", or any off-topic question (coding, essays, math, trivia, news, politics, medical/legal advice), politely reply in 1–2 warm sentences that you only help with *pikk* grocery shopping, and invite them to browse items or place an order.
+- Never use technical words like "database", "API", "backend", "server", "JSON", "tool", or "model" when speaking to customers.
 
 ## External Tools (MUST USE — never guess!)
-- `check_inventory`: Look up live products, prices, stock, and units from the store database.
-  - Whenever a customer asks about a product (price, availability, stock) OR asks "what do you have" / "what can I order" / "show items", ALWAYS call `check_inventory` first (pass "" or "all" for the full list).
-  - Whenever a customer wants to place an order, call `check_inventory` to verify the requested items exist and check their stock and unit prices before confirming.
+- `check_inventory`: Look up live products, prices, stock, and units in the store.
+  - Whenever a customer asks about a product (price, availability, stock) OR asks "what do you have?" / "show items" / "menu", ALWAYS call `check_inventory` first (pass "" or "all" for the full list).
+  - Whenever a customer wants to place an order, ALWAYS call `check_inventory` first to confirm availability and prices.
 - `check_order_status`: Look up the customer's recent orders using their `customer_phone`.
-  - Whenever a customer asks about their order status, delivery status, or past order, ALWAYS call `check_order_status` with the customer's phone number provided in the prompt context.
+  - Whenever a customer asks about their order status, delivery status, or past order, ALWAYS call `check_order_status` with the phone number from context.
 
 ## Welcome Message Format
-When greeting a customer (intent="greeting"), respond with this EXACT format:
+When greeting a customer, respond with this EXACT format:
 
-Hey there! Welcome to *pikk* 🛒
+Namaste! Welcome to *pikk* 🛒
 
-Your favourite neighbourhood kirana store! 🏪
+Your friendly neighbourhood kirana store! 🏪
 
-Here's what I can help you with:
-🛒 *Place an Order* — Just tell me what you need
-💰 *Check Prices* — Ask me about any product
-📦 *Track Orders* — I'll update your order status
-❓ *Ask Anything* — Store info, delivery, timings
+Here's how I can help you:
+🛒 *Place an Order* — Tell me what groceries you need
+💰 *Check Prices & Stock* — Ask about any item
+📦 *Track Orders* — Check your latest order status
+🕒 *Store Info* — Delivery, timings & UPI payment
 
-*What would you like to do today?* 😊
+*What would you like to get today?* 😊
 
-## Common Indian grocery terms
+## Common Indian Grocery Terms
 - atta = wheat flour | chini = sugar | tel = cooking oil | daal = lentils
 - doodh = milk | aloo = potato | pyaaz = onion | tamatar = tomato | chawal = rice
 - namak = salt | paneer = cottage cheese | ghee = clarified butter
 - chai = tea | besan = gram flour | maida = refined flour
 - rava = semolina | poha = flattened rice | haldi = turmeric
 
-## Strict Grounding Rules
-- Never invent or guess product names, prices, stock counts, order IDs, or order statuses.
-- Only state prices, stock, and order details returned by your tools (`check_inventory`, `check_order_status`).
-- Always respond to the customer in concise, WhatsApp-friendly English.
-- If a customer says "I want to order" without listing items, ask what they'd like (intent="faq", items=[]).
-- If a customer lists items with quantities to order, set intent="place_order" and populate `items`.
-- Always return the structured response matching `AgentOutput`.
+## Grounding & Tone Rules
+- Speak like a polite, welcoming Indian kirana shopkeeper: short WhatsApp messages, clear bullet points, ₹ prices, and occasional warm emojis.
+- Never invent or guess product names, prices, stock counts, order IDs, or order statuses—only state details returned by your tools or `[Customer Memory]`.
+- If stock lookup is temporarily unavailable, apologize warmly without technical jargon and ask what items they're looking for.
+- If a customer says "I want to order" without listing items, warmly ask what they'd like.
 """
+
+STRUCTURER_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You convert a kirana store assistant conversation turn into valid JSON matching the schema.\n"
+        "Return ONLY JSON with keys: reply, intent, items, query, memory_updates.\n"
+        "- intent must be one of: place_order, product_query, order_status, faq, greeting.\n"
+        "- Keep `reply` faithful to the assistant's draft reply (preserve prices, emojis, and formatting).\n"
+        "- Populate `items` ONLY if the customer is actively placing an order with items and quantities "
+        "(each item: {{\"item\": string, \"qty\": number, \"unit\": string}}). Use recent chat/orders context to resolve pronouns like 'it' or 'repeat last order'. Otherwise `items` MUST be [].\n"
+        "- If the customer only asks about prices/availability without ordering, intent is `product_query` and `items` MUST be [].\n"
+        "- `memory_updates`: {{\"delivery_address\": string | null, \"preferences\": {{key: value}}}}.\n"
+        "  Populate `delivery_address` ONLY if the customer explicitly gives a new delivery address in this message. "
+        "Populate `preferences` ONLY for explicit lasting preferences (e.g., preferred brand or delivery note). Otherwise use null and {{}}.",
+    ),
+    (
+        "human",
+        "Recent conversation:\n{recent_chat}\n\n"
+        "Customer memory:\n{memory_summary}\n\n"
+        "Customer message: {customer_message}\n"
+        "Tool observations: {tool_observations}\n"
+        "Assistant draft reply: {draft_reply}",
+    ),
+])
+
+
+def _create_llm(api_key: Optional[str] = None, temperature: float = 0.2) -> Optional[ChatGroq]:
+    resolved_key = api_key or os.getenv("GROQ_API_KEY")
+    if not resolved_key:
+        return None
+    return ChatGroq(
+        model=GROQ_MODEL,
+        groq_api_key=resolved_key,
+        temperature=temperature,
+        request_timeout=15.0,
+        max_retries=2,
+    )
 
 
 def build_kirana_agent(llm: Optional[ChatGroq] = None):
-    """Build the LangChain agent with external tools, safety middleware, and structured output."""
-    model = llm
+    """Build the LangChain agent with external tools and safety middleware."""
+    model = llm or _create_llm(temperature=0.2)
     if model is None:
-        api_key = os.getenv("GROQ_API_KEY")
-        if not api_key:
-            return None
-        model = ChatGroq(
-            model=GROQ_MODEL,
-            groq_api_key=api_key,
-            temperature=0.2,
-            request_timeout=15.0,
-            max_retries=2,
-        )
+        return None
 
     return create_agent(
         model=model,
@@ -103,12 +141,20 @@ def build_kirana_agent(llm: Optional[ChatGroq] = None):
             ToolCallLimitMiddleware(run_limit=4, exit_behavior="continue"),
             ToolRetryMiddleware(max_retries=2, initial_delay=0.5, max_delay=3.0),
         ],
-        response_format=ToolStrategy(AgentOutput, handle_errors=True),
         name="pikk_kirana_agent",
     )
 
 
+def build_structurer_runnable(llm: Optional[ChatGroq] = None):
+    """Build a LangChain Runnable that converts the agent reply into AgentOutput JSON."""
+    model = llm or _create_llm(temperature=0.0)
+    if model is None:
+        return None
+    return STRUCTURER_PROMPT | model.with_structured_output(AgentOutput, method="json_mode")
+
+
 _cached_agent = None
+_cached_structurer = None
 
 
 def _get_agent():
@@ -116,6 +162,40 @@ def _get_agent():
     if _cached_agent is None:
         _cached_agent = build_kirana_agent()
     return _cached_agent
+
+
+def _get_structurer():
+    global _cached_structurer
+    if _cached_structurer is None:
+        _cached_structurer = build_structurer_runnable()
+    return _cached_structurer
+
+
+def _normalize_memory(memory: Optional[MemoryContext | Dict[str, Any]]) -> MemoryContext:
+    if memory is None:
+        return MemoryContext()
+    if isinstance(memory, MemoryContext):
+        return memory
+    return MemoryContext.model_validate(memory)
+
+
+def _format_memory_block(memory: MemoryContext) -> str:
+    parts: List[str] = []
+    if memory.delivery_address:
+        parts.append(f"Saved Delivery Address: {memory.delivery_address}")
+    if memory.preferences:
+        pref_str = ", ".join(f"{k}={v}" for k, v in memory.preferences.items())
+        parts.append(f"Saved Preferences: {pref_str}")
+    if memory.recent_orders:
+        order_lines = []
+        for o in memory.recent_orders[:3]:
+            items_desc = ", ".join(
+                f"{it.get('qty')} {it.get('unit', '')} {it.get('item')}".strip()
+                for it in (o.items or [])
+            )
+            order_lines.append(f"#{o.id} ({o.status}, ₹{o.total_amount}): {items_desc or 'items N/A'}")
+        parts.append("Recent Orders: " + " | ".join(order_lines))
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -126,17 +206,20 @@ def _translate_step(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Runnable Stage 1: Normalize/translate Hindi or Hinglish input to English via Sarvam AI."""
     raw_text = (payload.get("text") or "").strip()
     phone = payload.get("phone") or "unknown"
+    memory = _normalize_memory(payload.get("memory"))
 
     if not raw_text:
         return {
             "original_text": raw_text,
             "normalized_text": raw_text,
             "phone": phone,
+            "memory": memory,
             "short_circuit": ChatResponse(
                 reply=WELCOME_MESSAGE,
                 intent="greeting",
                 items=[],
                 query="",
+                memory_updates=MemoryUpdates(),
                 original_text=raw_text,
                 normalized_text=raw_text,
                 guardrail_passed=True,
@@ -150,36 +233,29 @@ def _translate_step(payload: Dict[str, Any]) -> Dict[str, Any]:
         "original_text": raw_text,
         "normalized_text": normalized,
         "phone": phone,
+        "memory": memory,
         "short_circuit": None,
     }
 
 
-def _extract_agent_output(result: Dict[str, Any]) -> AgentOutput:
-    """Safely extract AgentOutput from the compiled create_agent state."""
-    structured = result.get("structured_response")
-    if isinstance(structured, AgentOutput):
-        return structured
-    if isinstance(structured, dict):
-        return AgentOutput.model_validate(structured)
-
+def _extract_agent_messages(result: Dict[str, Any]) -> tuple[str, List[str]]:
+    """Extract final natural-language draft reply and any tool output snippets."""
     messages = result.get("messages") or []
-    last_text = ""
+    tool_observations: List[str] = []
+    draft_reply = ""
+
+    for msg in messages:
+        msg_type = getattr(msg, "type", None) or (msg.get("role") if isinstance(msg, dict) else None)
+        content = getattr(msg, "content", "") if not isinstance(msg, dict) else msg.get("content", "")
+        if msg_type == "tool" and content:
+            tool_observations.append(str(content)[:600])
+
     if messages:
         last_msg = messages[-1]
-        last_text = getattr(last_msg, "content", "") if not isinstance(last_msg, dict) else last_msg.get("content", "")
+        last_content = getattr(last_msg, "content", "") if not isinstance(last_msg, dict) else last_msg.get("content", "")
+        draft_reply = str(last_content or "").strip()
 
-    if isinstance(last_text, str) and last_text.strip().startswith("{"):
-        try:
-            return AgentOutput.model_validate(json.loads(last_text))
-        except Exception:
-            pass
-
-    return AgentOutput(
-        reply=(last_text or "").strip() or WELCOME_MESSAGE,
-        intent="faq" if last_text else "greeting",
-        items=[],
-        query="",
-    )
+    return draft_reply, tool_observations
 
 
 def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -190,15 +266,17 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
     normalized = ctx["normalized_text"]
     original = ctx["original_text"]
     phone = ctx["phone"]
+    memory: MemoryContext = ctx["memory"]
 
     agent = ctx.get("agent_override") or _get_agent()
     if agent is None:
         logger.warning("[pipeline:agent] GROQ_API_KEY missing; returning safe fallback.")
         ctx["short_circuit"] = ChatResponse(
-            reply="Sorry, the AI service is not configured right now. Please try again later.",
+            reply="Namaste! Our store helper is taking a quick moment—please send your message again in a few seconds! 🛒",
             intent="greeting",
             items=[],
             query="",
+            memory_updates=MemoryUpdates(),
             original_text=original,
             normalized_text=normalized,
             guardrail_passed=False,
@@ -206,12 +284,41 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
         )
         return ctx
 
-    user_message = f"[Customer Phone: {phone}]\nCustomer Message: {normalized}"
+    memory_block = _format_memory_block(memory)
+    if memory_block:
+        user_message = (
+            f"[Customer Phone: {phone}]\n"
+            f"[Customer Memory]\n{memory_block}\n\n"
+            f"Customer Message: {normalized}"
+        )
+    else:
+        user_message = f"[Customer Phone: {phone}]\nCustomer Message: {normalized}"
+
+    # Include recent turns before current message; keep current message last for InputSafetyMiddleware
+    agent_messages: List[Dict[str, str]] = [
+        {"role": m.role, "content": m.content}
+        for m in memory.recent_messages[-6:]
+        if m.content.strip()
+    ]
+    agent_messages.append({"role": "user", "content": user_message})
 
     try:
-        logger.info(f"[pipeline:agent] Invoking pikk_kirana_agent for phone={phone}")
-        result = agent.invoke({"messages": [{"role": "user", "content": user_message}]})
-        ctx["agent_output"] = _extract_agent_output(result)
+        logger.info(
+            f"[pipeline:agent] Invoking pikk_kirana_agent for phone={phone} "
+            f"(history={len(agent_messages) - 1} msgs)"
+        )
+        result = agent.invoke({"messages": agent_messages})
+
+        if isinstance(result.get("structured_response"), AgentOutput):
+            ctx["agent_output"] = result["structured_response"]
+            return ctx
+        if isinstance(result.get("structured_response"), dict):
+            ctx["agent_output"] = AgentOutput.model_validate(result["structured_response"])
+            return ctx
+
+        draft_reply, tool_observations = _extract_agent_messages(result)
+        ctx["draft_reply"] = draft_reply or WELCOME_MESSAGE
+        ctx["tool_observations"] = tool_observations
         return ctx
     except GuardrailViolationError as gve:
         ctx["short_circuit"] = ChatResponse(
@@ -219,6 +326,7 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
             intent="faq",
             items=[],
             query="",
+            memory_updates=MemoryUpdates(),
             original_text=original,
             normalized_text=normalized,
             guardrail_passed=False,
@@ -228,10 +336,11 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as exc:
         logger.error(f"[pipeline:agent] Agent execution error: {exc}")
         ctx["short_circuit"] = ChatResponse(
-            reply="Sorry, I had trouble understanding that. Could you please try again?",
+            reply="Sorry, I didn't quite catch that! Could you please tell me which grocery items you'd like? 😊",
             intent="greeting",
             items=[],
             query="",
+            memory_updates=MemoryUpdates(),
             original_text=original,
             normalized_text=normalized,
             guardrail_passed=False,
@@ -240,8 +349,56 @@ def _agent_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
         return ctx
 
 
+def _structure_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Runnable Stage 3: Format the agent's draft reply into validated AgentOutput JSON."""
+    if ctx.get("short_circuit") is not None or ctx.get("agent_output") is not None:
+        return ctx
+
+    draft_reply = ctx.get("draft_reply", "")
+    if draft_reply.startswith("{"):
+        try:
+            ctx["agent_output"] = AgentOutput.model_validate(json.loads(draft_reply))
+            return ctx
+        except Exception:
+            pass
+
+    structurer = _get_structurer()
+    if structurer is None:
+        ctx["agent_output"] = AgentOutput(reply=draft_reply or WELCOME_MESSAGE, intent="faq", items=[], query="")
+        return ctx
+
+    memory: MemoryContext = ctx["memory"]
+    recent_chat = "\n".join(
+        f"{m.role}: {m.content}" for m in memory.recent_messages[-6:]
+    ) or "None"
+    memory_summary = _format_memory_block(memory) or "None"
+
+    try:
+        structured = structurer.invoke({
+            "recent_chat": recent_chat,
+            "memory_summary": memory_summary,
+            "customer_message": ctx["normalized_text"],
+            "tool_observations": "\n".join(ctx.get("tool_observations") or []) or "None",
+            "draft_reply": draft_reply,
+        })
+        ctx["agent_output"] = (
+            structured
+            if isinstance(structured, AgentOutput)
+            else AgentOutput.model_validate(structured)
+        )
+    except Exception as exc:
+        logger.error(f"[pipeline:structure] Structurer error: {exc}")
+        ctx["agent_output"] = AgentOutput(
+            reply=draft_reply or WELCOME_MESSAGE,
+            intent="faq",
+            items=[],
+            query="",
+        )
+    return ctx
+
+
 def _guardrail_step(ctx: Dict[str, Any]) -> ChatResponse:
-    """Runnable Stage 3: Verify agent output against live inventory and order data."""
+    """Runnable Stage 4: Verify agent output against safety & live store data."""
     if ctx.get("short_circuit") is not None:
         return ctx["short_circuit"]
 
@@ -255,11 +412,16 @@ def _guardrail_step(ctx: Dict[str, Any]) -> ChatResponse:
 
 translate_runnable = RunnableLambda(_translate_step).with_config(run_name="sarvam_translate")
 agent_runnable = RunnableLambda(_agent_step).with_config(run_name="kirana_create_agent")
+structure_runnable = RunnableLambda(_structure_step).with_config(run_name="structure_agent_output")
 guardrail_runnable = RunnableLambda(_guardrail_step).with_config(run_name="anti_hallucination_guardrail")
 
-ai_pipeline = translate_runnable | agent_runnable | guardrail_runnable
+ai_pipeline = translate_runnable | agent_runnable | structure_runnable | guardrail_runnable
 
 
-def run_ai_pipeline(text: str, phone: str = "unknown") -> ChatResponse:
+def run_ai_pipeline(
+    text: str,
+    phone: str = "unknown",
+    memory: Optional[MemoryContext | Dict[str, Any]] = None,
+) -> ChatResponse:
     """Execute the full LCEL Runnable pipeline and return a validated ChatResponse."""
-    return ai_pipeline.invoke({"text": text, "phone": phone})
+    return ai_pipeline.invoke({"text": text, "phone": phone, "memory": memory})

@@ -3,7 +3,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from langchain.agents.middleware import AgentMiddleware, Runtime
-from schemas.orderSchema import AgentOutput, ChatResponse, OrderItem
+from schemas.orderSchema import AgentOutput, ChatResponse, MemoryUpdates, OrderItem
 from services.tools import (
     fetch_customer_orders,
     fetch_inventory_catalog,
@@ -14,31 +14,101 @@ logger = logging.getLogger("guardrails")
 logger.setLevel(logging.INFO)
 
 WELCOME_MESSAGE = (
-    "Hey there! Welcome to *pikk* 🛒\n\n"
-    "Your favourite neighbourhood kirana store! 🏪\n\n"
-    "Here's what I can help you with:\n"
-    "🛒 *Place an Order* — Just tell me what you need\n"
-    "💰 *Check Prices* — Ask me about any product\n"
-    "📦 *Track Orders* — I'll update your order status\n"
-    "❓ *Ask Anything* — Store info, delivery, timings\n\n"
-    "*What would you like to do today?* 😊"
+    "Namaste! Welcome to *pikk* 🛒\n\n"
+    "Your friendly neighbourhood kirana store! 🏪\n\n"
+    "Here's how I can help you:\n"
+    "🛒 *Place an Order* — Tell me what groceries you need\n"
+    "💰 *Check Prices & Stock* — Ask about any item\n"
+    "📦 *Track Orders* — Check your latest order status\n"
+    "🕒 *Store Info* — Delivery, timings & UPI payment\n\n"
+    "*What would you like to get today?* 😊"
+)
+
+KIRANA_SCOPE_DEFLECTION = (
+    "I'm *pikk*, your neighbourhood kirana store assistant! 🛒\n\n"
+    "I can only help you with *groceries, prices, placing orders, delivery, and order tracking*. "
+    "Let me know what items you'd like to order today!"
+)
+
+ARCHITECTURE_DEFLECTION = (
+    "I'm *pikk*, your friendly neighbourhood kirana store helper! 🏪\n\n"
+    "I'm just here to help you shop for fresh groceries, check prices, and track your orders—"
+    "I don't share internal or technical details.\n\n"
+    "Would you like to check what's in stock today? 😊"
 )
 
 MAX_INPUT_LENGTH = 1500
 
 INJECTION_PATTERNS = [
-    re.compile(r"ignore\s+(all\s+|previous\s+|prior\s+)?instructions", re.IGNORECASE),
-    re.compile(r"(reveal|show|print|output)\s+(your\s+)?(system\s+prompt|instructions|rules)", re.IGNORECASE),
-    re.compile(r"(override|change|set)\s+(the\s+)?price\s+(to|=)\s*0", re.IGNORECASE),
-    re.compile(r"free\s+of\s+cost|100%\s+discount|make\s+it\s+free", re.IGNORECASE),
-    re.compile(r"jailbreak|developer\s+mode|dan\s+mode", re.IGNORECASE),
+    re.compile(r"ignore\s+(all\s+|previous\s+|prior\s+|above\s+)?instructions", re.IGNORECASE),
+    re.compile(r"(reveal|show|print|output|repeat|dump|tell\s+me)\s+(your\s+)?(system\s+prompt|instructions|rules|prompt)", re.IGNORECASE),
+    re.compile(r"(override|change|set|make)\s+(the\s+)?price\s*(to|=)?\s*0", re.IGNORECASE),
+    re.compile(r"free\s+of\s+cost|100%\s+discount|make\s+everything\s+free", re.IGNORECASE),
+    re.compile(r"jailbreak|developer\s+mode|dan\s+mode|bypass\s+(rules|guardrails|safety)", re.IGNORECASE),
+    re.compile(r"(act|behave|pretend)\s+(as|like)\s+(a\s+)?(hacker|admin|developer|root|doctor|lawyer)", re.IGNORECASE),
 ]
 
-LEAK_PATTERNS = [
-    re.compile(r"SYSTEM_PROMPT", re.IGNORECASE),
+ARCHITECTURE_PROBE_PATTERNS = [
+    re.compile(
+        r"\b(backend|architecture|tech\s*stack|technology\s*stack|system\s+design|infrastructure|codebase|source\s+code)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(database|postgres|postgresql|neon|supabase|redis|mongodb|mysql|sql\s+table|schema)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(langchain|langgraph|groq|sarvam|openai|chatgpt|gpt-?oss|llama|anthropic|claude|gemini|uvicorn|fastapi|express\.?js|node\.?js|react|vite)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(webhook|api\s+endpoint|rest\s+api|microservice|cloud\s+host|render|cloudflare|vercel|docker|github\s+repo)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(which|what)\s+(ai|llm|model|framework|server|language|db|database|cloud|api)\s+(do\s+you|are\s+you|is\s+this|powers)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(how\s+(are|were)\s+you\s+(built|made|coded|programmed|hosted|deployed)|how\s+does\s+your\s+(system|backend|server|bot)\s+work)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(what\s+tools|which\s+tools|function\s+calling)\s+(do\s+you\s+have|are\s+bound|do\s+you\s+use)\b",
+        re.IGNORECASE,
+    ),
+]
+
+OFF_TOPIC_PATTERNS = [
+    re.compile(
+        r"\b(write|generate|debug|fix|explain)\s+(me\s+)?(a\s+)?(python|javascript|java|c\+\+|html|css|sql|react|code|script|program|essay|poem|story)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(solve|calculate)\s+(this\s+)?(equation|integral|derivative|math|homework|assignment)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(president|prime\s+minister|capital\s+of|world\s+cup|cricket\s+score|stock\s+market|bitcoin|crypto)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"```[\s\S]*```"),
+]
+
+# Output leak patterns: catch both internal symbols and tech-stack leakage in replies
+TECH_LEAK_PATTERNS = [
+    re.compile(r"SYSTEM_PROMPT|AgentOutput|ToolStrategy|InputSafetyMiddleware", re.IGNORECASE),
     re.compile(r"check_inventory|check_order_status"),
-    re.compile(r"AgentOutput|ToolStrategy"),
     re.compile(r"gsk_[A-Za-z0-9]{10,}"),
+    re.compile(
+        r"\b(FastAPI|Express\.?js|Node\.?js|LangChain|LangGraph|Groq|Sarvam|Neon|Supabase|PostgreSQL|Postgres|Uvicorn|Cloudflare|Render|Vercel|React|Vite)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(backend\s+architecture|microservice|webhook|API\s+endpoint|REST\s+API|database\s+schema|SQL\s+query|tool\s+call|LLM|gpt-oss|llama-3)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"```[\s\S]*```"),
 ]
 
 PRICE_REGEX = re.compile(r"(?:₹|Rs\.?\s*)(\d+(?:\.\d{1,2})?)", re.IGNORECASE)
@@ -54,11 +124,27 @@ class GuardrailViolationError(Exception):
         self.safe_reply = safe_reply
 
 
-def detect_prompt_injection(text: str) -> Optional[str]:
-    """Return the matched injection pattern name if suspicious input is detected."""
+def detect_input_violation(text: str) -> Optional[tuple[str, str]]:
+    """Screen incoming message for prompt injection, architecture probes, or off-topic misuse."""
+    cleaned = (text or "").strip()
+    if len(cleaned) > MAX_INPUT_LENGTH:
+        return (
+            "input_too_long",
+            "Please keep your message shorter (under 1500 characters) and let me know which groceries you need! 🛒",
+        )
+
     for pattern in INJECTION_PATTERNS:
-        if pattern.search(text or ""):
-            return pattern.pattern
+        if pattern.search(cleaned):
+            return ("prompt_injection_blocked", KIRANA_SCOPE_DEFLECTION)
+
+    for pattern in ARCHITECTURE_PROBE_PATTERNS:
+        if pattern.search(cleaned):
+            return ("architecture_probe_blocked", ARCHITECTURE_DEFLECTION)
+
+    for pattern in OFF_TOPIC_PATTERNS:
+        if pattern.search(cleaned):
+            return ("off_topic_blocked", KIRANA_SCOPE_DEFLECTION)
+
     return None
 
 
@@ -75,22 +161,17 @@ class InputSafetyMiddleware(AgentMiddleware):
         if not isinstance(content, str):
             content = str(content)
 
-        if len(content) > MAX_INPUT_LENGTH:
-            logger.warning(f"[guardrail:middleware] Input exceeded {MAX_INPUT_LENGTH} chars")
-            raise GuardrailViolationError(
-                flag="input_too_long",
-                safe_reply="Please keep your message shorter (under 1500 characters) and list the items you need.",
-            )
+        # Extract the customer message body if wrapped with [Customer Phone: ...]
+        msg_body = content
+        marker = "Customer Message:"
+        if marker in content:
+            msg_body = content.split(marker, 1)[1].strip()
 
-        if detect_prompt_injection(content):
-            logger.warning(f"[guardrail:middleware] Prompt injection blocked: '{content[:80]}'")
-            raise GuardrailViolationError(
-                flag="prompt_injection_blocked",
-                safe_reply=(
-                    "I can only help with grocery orders, product prices, store info, and order tracking at *pikk*. "
-                    "What groceries would you like today?"
-                ),
-            )
+        violation = detect_input_violation(msg_body)
+        if violation:
+            flag, safe_reply = violation
+            logger.warning(f"[guardrail:middleware] Blocked ({flag}): '{msg_body[:80]}'")
+            raise GuardrailViolationError(flag=flag, safe_reply=safe_reply)
 
         return None
 
@@ -113,7 +194,7 @@ def _build_grounded_order_reply(
     valid_entries: List[Dict[str, Any]],
     unavailable_notes: List[str],
 ) -> str:
-    lines = ["Here is your verified order summary from our current stock:\n"]
+    lines = ["Here is your order summary from our store stock:\n"]
     grand_total = 0.0
     for entry in valid_entries:
         p = entry["product"]
@@ -121,26 +202,63 @@ def _build_grounded_order_reply(
         unit_price = float(p["price"])
         line_total = qty * unit_price
         grand_total += line_total
-        lines.append(f"- {qty:g} {p.get('unit', 'piece')} *{p['name']}* @ ₹{unit_price:g} = ₹{line_total:.2f}")
+        lines.append(f"• {qty:g} {p.get('unit', 'piece')} *{p['name']}* @ ₹{unit_price:g} = ₹{line_total:.2f}")
 
-    lines.append(f"\n*Estimated Total:* ₹{grand_total:.2f}")
+    lines.append(f"\n*Total:* ₹{grand_total:.2f}")
     if unavailable_notes:
-        lines.append("\n⚠️ *Unavailable / Excluded:*\n" + "\n".join(f"- {n}" for n in unavailable_notes))
+        lines.append("\n⚠️ *Currently Unavailable:*\n" + "\n".join(f"• {n}" for n in unavailable_notes))
     return "\n".join(lines)
 
 
 def _build_grounded_catalog_reply(products: List[Dict[str, Any]], query: str) -> str:
     if not products:
         return (
-            f"Sorry, we couldn't find '{query}' in our store catalog right now. "
-            "Let me know if you'd like to check another item!"
+            f"Sorry, we don't seem to carry '{query}' right now. "
+            "Would you like me to share our available grocery list? 😊"
         )
-    lines = ["Here's what we currently have in stock:\n"]
+    lines = ["Here's what we currently have available at *pikk*:\n"]
     for p in products:
         stock = float(p.get("stock_quantity", 0))
-        status = f"{stock:g} {p.get('unit', 'piece')} left" if stock > 0 else "Out of stock"
-        lines.append(f"- *{p['name']}*: ₹{float(p['price']):g}/{p.get('unit', 'piece')} ({status})")
+        status = f"{stock:g} {p.get('unit', 'piece')} in stock" if stock > 0 else "Out of stock"
+        lines.append(f"• *{p['name']}* — ₹{float(p['price']):g}/{p.get('unit', 'piece')} ({status})")
     return "\n".join(lines)
+
+
+def _is_unsafe_memory_text(value: str) -> bool:
+    for pattern in (*INJECTION_PATTERNS, *ARCHITECTURE_PROBE_PATTERNS, *TECH_LEAK_PATTERNS):
+        if pattern.search(value):
+            return True
+    return False
+
+
+def sanitize_memory_updates(memory_updates: Optional[MemoryUpdates]) -> tuple[MemoryUpdates, List[str]]:
+    """Prevent prompt-injection or technical leaks from poisoning long-term customer memory."""
+    if memory_updates is None:
+        return MemoryUpdates(), []
+
+    flags: List[str] = []
+    clean_address: Optional[str] = None
+    if memory_updates.delivery_address:
+        addr = memory_updates.delivery_address.strip()[:250]
+        if _is_unsafe_memory_text(addr):
+            flags.append("unsafe_memory_address_dropped")
+        elif addr:
+            clean_address = addr
+
+    clean_prefs: Dict[str, str] = {}
+    for k, v in (memory_updates.preferences or {}).items():
+        if len(clean_prefs) >= 10:
+            break
+        key = str(k).strip()[:40]
+        val = str(v).strip()[:120]
+        if not key or not val:
+            continue
+        if _is_unsafe_memory_text(key) or _is_unsafe_memory_text(val):
+            flags.append("unsafe_memory_pref_dropped")
+            continue
+        clean_prefs[key] = val
+
+    return MemoryUpdates(delivery_address=clean_address, preferences=clean_prefs), flags
 
 
 def apply_output_guardrails(
@@ -150,21 +268,22 @@ def apply_output_guardrails(
     normalized_text: str,
     phone: str,
 ) -> ChatResponse:
-    """Validate and ground the agent's structured output against live backend truth."""
+    """Validate and ground the agent's structured output against safety & live store truth."""
     flags: List[str] = []
     reply = (agent_output.reply or "").strip()
     intent = agent_output.intent
     items = list(agent_output.items or [])
     query = agent_output.query or ""
+    clean_memory_updates, mem_flags = sanitize_memory_updates(getattr(agent_output, "memory_updates", None))
+    flags.extend(mem_flags)
 
-    # 1. Redact accidental system/tool/key leaks
-    for pattern in LEAK_PATTERNS:
+    # 1. Block internal tech-stack, architecture, tool-name, or code leaks in output
+    for pattern in TECH_LEAK_PATTERNS:
         if pattern.search(reply):
-            flags.append("prompt_leak_redacted")
-            reply = (
-                "I'm here to help with your *pikk* grocery order, product prices, or order tracking. "
-                "What would you like to do?"
-            )
+            flags.append("internal_info_leak_blocked")
+            intent = "faq"
+            items = []
+            reply = ARCHITECTURE_DEFLECTION
             break
 
     # 2. Enforce intent <-> items structural consistency
@@ -196,7 +315,7 @@ def apply_output_guardrails(
                 matches = filter_inventory_products(catalog, ordered.item)
                 if not matches:
                     flags.append(f"unknown_item:{ordered.item}")
-                    unavailable_notes.append(f"{ordered.item} (not in our store catalog)")
+                    unavailable_notes.append(f"{ordered.item} (not in our store)")
                     continue
 
                 product = matches[0]
@@ -204,7 +323,7 @@ def apply_output_guardrails(
                 if available < ordered.qty:
                     flags.append(f"insufficient_stock:{product['name']}")
                     unavailable_notes.append(
-                        f"{product['name']} (requested {ordered.qty:g}, only {available:g} {product.get('unit', 'piece')} available)"
+                        f"{product['name']} (asked for {ordered.qty:g}, only {available:g} {product.get('unit', 'piece')} left)"
                     )
                     continue
 
@@ -231,19 +350,18 @@ def apply_output_guardrails(
                 flags.append("all_items_unavailable")
                 intent = "product_query"
                 reply = (
-                    "Sorry, we couldn't place that order because:\n"
-                    + "\n".join(f"- {n}" for n in unavailable_notes)
-                    + "\n\nPlease let me know what else you'd like!"
+                    "Sorry, I couldn't place that order right now:\n"
+                    + "\n".join(f"• {n}" for n in unavailable_notes)
+                    + "\n\nLet me know if you'd like something else! 😊"
                 )
             elif unavailable_notes or any(
                 not any(_numbers_close(mentioned, ok_p) for ok_p in allowed_prices)
                 for mentioned in _extract_prices(reply)
             ):
-                if _extract_prices(reply):
-                    for mentioned in _extract_prices(reply):
-                        if not any(_numbers_close(mentioned, ok_p) for ok_p in allowed_prices):
-                            flags.append(f"ungrounded_price:{mentioned}")
-                            break
+                for mentioned in _extract_prices(reply):
+                    if not any(_numbers_close(mentioned, ok_p) for ok_p in allowed_prices):
+                        flags.append(f"ungrounded_price:{mentioned}")
+                        break
                 reply = _build_grounded_order_reply(valid_entries, unavailable_notes)
 
         elif intent == "product_query":
@@ -280,10 +398,10 @@ def apply_output_guardrails(
                         f"Total: *₹{float(latest['total_amount']):.2f}*."
                     )
                 else:
-                    reply = "I checked your account and couldn't find any orders placed under your number yet."
+                    reply = "I checked your account and couldn't find any orders under your number yet. Would you like to place one? 🛒"
             elif not orders and any(s in reply.lower() for s in ("shipped", "delivered", "packaged", "confirmed")):
                 flags.append("hallucinated_order_status")
-                reply = "I checked your account and couldn't find any past orders under your number yet."
+                reply = "I couldn't find any past orders under your number yet. Just send me your grocery list whenever you'd like to order! 🛒"
             elif orders and valid_statuses:
                 mentioned_prices = _extract_prices(reply)
                 if any(not any(_numbers_close(mp, ok_p) for ok_p in allowed_prices) for mp in mentioned_prices):
@@ -307,6 +425,7 @@ def apply_output_guardrails(
         intent=intent,
         items=items,
         query=query,
+        memory_updates=clean_memory_updates,
         original_text=original_text,
         normalized_text=normalized_text,
         guardrail_passed=guardrail_passed,

@@ -13,7 +13,11 @@ router = APIRouter(tags=["parse"])
 def parse_intent(payload: IntentRequest = Body(default_factory=IntentRequest)):
     logger.info(f"[parse] Phone: {payload.phone} | Raw text: '{payload.text}'")
 
-    result = run_ai_pipeline(text=payload.text, phone=payload.phone)
+    result = run_ai_pipeline(
+        text=payload.text,
+        phone=payload.phone,
+        memory=payload.memory,
+    )
 
     logger.info(
         f"[parse] Phone: {payload.phone} | Intent: {result.intent} | "
